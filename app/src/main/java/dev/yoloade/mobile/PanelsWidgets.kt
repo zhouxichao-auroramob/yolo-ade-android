@@ -148,6 +148,9 @@ internal fun ConversationHeader(s: MobileState, task: Task, parent: Task, shownS
                 if (s.overview.hosts.isNotEmpty()) {
                     item(if (s.overview.hosts.size == 1) "交给 ${s.overview.hosts[0].name}" else "交给别的电脑", "那边接着做，随时收回来") { s.panel = Panel.Handoff }
                 }
+                // 这个任务建过定时：写几个、下次几点
+                LaunchedEffect(task.id) { s.loadScheds() }
+                item("定时任务", s.scheds?.let { schedSummary(it, task.id, System.currentTimeMillis(), s.schedZone) } ?: "看、停、删") { s.openScheds() }
                 item("终端", if (task.terminal) "看它在电脑上的终端" else "终端没开着") { s.panel = Panel.Terminal }
                 item("用量", s.overview.usage.filter { it.windows.isNotEmpty() }.joinToString("  ") { "${brandShortName(it.cli)} ${it.peakPercent}%" }) { s.panel = Panel.Usage }
                 item(if (s.focusMode) "退出专注" else "专注", "只看对话") { s.focusMode = !s.focusMode }

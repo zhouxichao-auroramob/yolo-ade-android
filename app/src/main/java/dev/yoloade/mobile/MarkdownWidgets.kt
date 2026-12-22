@@ -64,13 +64,38 @@ private fun AnnotatedString.Builder.fileLink(label: String, target: String) {
 internal object RunCmd {
     @Volatile var run: ((String) -> Unit)? = null
     private val WORDS = "bash sh zsh source cd npm npx pnpm yarn bun node deno python python3 pip pip3 uv git gh brew open make cargo go swift xcodebuild xcrun chmod cat tail head grep rg curl docker kubectl adb flutter gradle mvn java ssh scp rsync tar unzip mkdir cp mv lsof kill pkill env export ade codex claude agy gemini".split(" ").toSet()
+    private val ENV = Regex("^(?:[A-Z_][A-Z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\\S*)\\s+)+")
+    private val NOT_CMD = "select insert update delete alter create drop with const let var return import from def class function error warning usage".split(" ").toSet()
+    /** 名单里没有的命令看写法：英文小写开头、带「-x / --xx」参数，或者 for … done 这种整句；前面可以有 A=b */
+    private fun shape(t: String): Boolean {
+        val b = t.replace(ENV, "")
+        if (Regex("^(for|while|until)\\s.+;\\s*do\\s.+;\\s*done\\b").containsMatchIn(b) || Regex("^if\\s.+;\\s*then\\s.+;\\s*fi\\b").containsMatchIn(b)) return true
+        return Regex("^[a-z][a-z0-9._+-]*\\s").containsMatchIn(b) && b.substringBefore(' ') !in NOT_CMD && Regex("\\s-{1,2}[a-zA-Z][\\w-]*(?=[\\s=]|$)").containsMatchIn(b) &&
+            !Regex("[\\u4e00-\\u9fff]").containsMatchIn(b.replace(Regex("\"[^\"]*\"|'[^']*'"), "").replace(Regex("\\s#.*$"), ""))
+    }
+    private fun lines(code: String) = code.replace(Regex("\\\\\\n\\s*"), " ").split("\n").map { it.trim().replace(Regex("^\\$\\s+"), "") }.filter { it.isNotEmpty() && !it.startsWith("#") }
+    /** 并成一行才能用「!」跑；有 heredoc、引号跨行、行尾注释的并了会变样，不给按钮 */
+    private fun oneLine(ls: List<String>): String? {
+        if (ls.size < 2) return ls.firstOrNull()
+        if (ls.any { l -> l.contains("<<") || Regex("\\s#").containsMatchIn(l) || l.count { it == '"' } % 2 == 1 || l.count { it == '\'' } % 2 == 1 }) return null
+        return ls.reduce { a, l -> a + (if (Regex("(\\||&&|&|;|\\bdo|\\bthen|\\belse|[{(])$").containsMatchIn(a)) " " else "; ") + l }
+    }
+    /** 代码块里能跑的命令：写明是 shell 的都算；写明是别的语言的不算；没写的看写法（多行的每一行都得像）。对齐电脑 */
+    fun block(code: String, language: String): String? {
+        val lang = language.trim().lowercase()
+        if (lang.isNotEmpty() && lang !in setOf("sh", "bash", "zsh", "shell", "console", "terminal", "shell-session")) return null
+        val ls = lines(code.trim()); val one = oneLine(ls) ?: return null
+        if (one.length > 4000 || Regex("<[^\\s<>|&;]*[\\u4e00-\\u9fff][^<>]*>").containsMatchIn(one)) return null
+        if (lang.isNotEmpty()) return one
+        return one.takeIf { isCmd(one) && (ls.size < 2 || (shape(one) && Regex("^(for|while|until|if)\\s").containsMatchIn(one)) || ls.all(::isCmd)) }
+    }
     /** 常见命令 + 至少一个参数；bash/sh 要跟脚本路径或 -c；「bash 3.2」「/bin/bash」「git」不算 */
     fun isCmd(raw: String): Boolean {
         val t = raw.trim()
-        if (t.length > 400 || t.contains('\n')) return false
+        if (t.length > 2000 || t.contains('\n')) return false
         if (Regex("^\\./\\S").containsMatchIn(t)) return true
         val w = t.split(Regex("\\s+"))
-        if (w.size < 2 || w[0] !in WORDS) return false
+        if (w.size < 2 || (w[0] !in WORDS && !shape(t))) return false
         if (Regex("^v?\\d+(\\.\\d+)*[a-z]?$", RegexOption.IGNORE_CASE).matches(w[1])) return false
         if (w[0] in setOf("bash", "sh", "zsh", "source")) return Regex("^-c$|/|\\.(sh|bash|zsh)$").containsMatchIn(w[1])
         return true
@@ -213,14 +238,15 @@ internal fun MarkdownContent(
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (RunCmd.run != null && RunCmd.isCmd(block.code)) Text(
+                            val cmd = remember(block) { RunCmd.block(block.code, block.language) }
+                            if (RunCmd.run != null && cmd != null) Text(
                                 "! 跑",
                                 fontSize = 11.sp,
                                 color = AdeBlue,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .clickable { RunCmd.run?.invoke(block.code.trim()) }
+                                    .clickable { RunCmd.run?.invoke(cmd) }
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                             Text(
@@ -248,36 +274,20 @@ internal fun MarkdownContent(
                     }
                 }
 
-                is MdBlock.BulletList -> {
+                is MdBlock.ListBlock -> {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         block.items.forEach { item ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                                Text("•", color = AdeBlue, fontSize = 15.sp, modifier = Modifier.width(16.dp))
-                                Text(
-                                    text = buildInlineMarkdown(item),
-                                    fontSize = 15.sp,
-                                    lineHeight = 22.sp,
-                                    color = AdeText,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                is MdBlock.OrderedList -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        block.items.forEachIndexed { index, item ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                                Text(
-                                    "${block.start + index}.",
+                            Row(Modifier.fillMaxWidth().padding(start = (18 * item.depth.coerceAtMost(4)).dp), verticalAlignment = Alignment.Top) {
+                                if (item.number == null) Text(if (item.depth % 2 == 0) "•" else "◦", color = AdeBlue, fontSize = 15.sp, modifier = Modifier.width(16.dp))
+                                else Text(
+                                    "${item.number}.",
                                     color = AdeBlue,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.widthIn(min = 22.dp).padding(end = 4.dp)
                                 )
                                 Text(
-                                    text = buildInlineMarkdown(item),
+                                    text = buildInlineMarkdown(item.text),
                                     fontSize = 15.sp,
                                     lineHeight = 22.sp,
                                     color = AdeText,

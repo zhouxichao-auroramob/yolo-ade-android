@@ -154,12 +154,13 @@ internal fun LiveActivityBar(
     val stepCount = live?.count ?: allSteps.size
     // 做完了（不在干活、也没后台命令）：只留一行「这一轮做完了 · 用了多久 · N 步 ↓」，点了才展开（跟电脑上一样）
     val done = !busy && jobs.isEmpty()
-    val canExpand = if (done) allSteps.isNotEmpty() else allSteps.size > 2
+    val canExpand = if (done) allSteps.isNotEmpty() else allSteps.size > 1
+    val running = if (busy) runningSteps(allSteps) else emptyList()
     val visibleSteps = when {
         expanded && canExpand -> allSteps
         done -> emptyList()
-        jobs.isNotEmpty() -> allSteps.takeLast(1)
-        else -> allSteps.takeLast(2)
+        busy -> running.ifEmpty { allSteps.takeLast(1) }.takeLast(3)
+        else -> allSteps.takeLast(1)
     }
 
     Column(
@@ -221,19 +222,19 @@ internal fun LiveActivityBar(
             }
         }
 
-        // Steps list（收起显示最近 2 步，展开显示最近 8 步并支持滚动）
+        // Steps list（收起显示正在跑的，展开显示最近 20 步并支持滚动）
         if (visibleSteps.isNotEmpty()) {
-            val stepsMod = if (expanded) Modifier.fillMaxWidth().heightIn(max = 190.dp).verticalScroll(rememberScrollState()) else Modifier.fillMaxWidth()
+            val stepsMod = if (expanded) Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()) else Modifier.fillMaxWidth()
             Column(stepsMod, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (expanded && stepCount > allSteps.size) {
                     Text("更早还有 ${stepCount - allSteps.size} 步", fontSize = 11.sp, color = AdeDim.copy(alpha = 0.7f))
                 }
-                visibleSteps.forEachIndexed { idx, step ->
-                    val realIdx = allSteps.size - visibleSteps.size + idx
-                    val nextAt = allSteps.getOrNull(realIdx + 1)?.at ?: if (ended > 0L) ended else nowMs
+                visibleSteps.forEach { step ->
+                    val realIdx = allSteps.indexOf(step)
+                    val nextAt = if (step.done > 0L) step.done else if (step in running) nowMs else allSteps.getOrNull(realIdx + 1)?.at ?: if (ended > 0L) ended else nowMs
                     val secs = maxOf(0L, (nextAt - step.at) / 1000L)
-                    // 在干活时只有最后一步是「正在做」（蓝点在跳），前面的都做完了、变淡（跟电脑上一样，不然看着像好几步一起在跑）
-                    val cur = busy && realIdx == allSteps.lastIndex
+                    // 没出结果的才是「正在做」（蓝点在跳），做完的变淡，跟电脑上一样
+                    val cur = step in running
                     val pulse = if (cur) androidx.compose.animation.core.rememberInfiniteTransition(label = "step").animateFloat(
                         initialValue = 1f, targetValue = 0.3f,
                         animationSpec = androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(600), androidx.compose.animation.core.RepeatMode.Reverse),
@@ -256,6 +257,7 @@ internal fun LiveActivityBar(
                             color = if (secs >= 120L) AdeAmber else AdeDim.copy(alpha = 0.7f)
                         )
                     }
+                    CommandText(step.cmd)
                 }
             }
         }
@@ -788,6 +790,39 @@ internal fun TodoCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/** 命令原文：平时一行，点一下看全 */
+@Composable
+internal fun CommandText(cmd: String) {
+    if (cmd.isBlank()) return
+    var all by remember(cmd) { mutableStateOf(false) }
+    Text(
+        "$ $cmd", fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = AdeDim.copy(alpha = 0.8f),
+        maxLines = if (all) 14 else 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth().clickable { all = !all }.padding(start = 12.dp, bottom = 2.dp)
+    )
+}
+
+/** 对话里：说完一段话以后做的步骤收成一行，点开看每一步和原命令 */
+@Composable
+internal fun RanSteps(ran: List<LiveStep>) {
+    if (ran.isEmpty()) return
+    var open by remember(ran.first().at) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text(
+            "${ran.size} 步 ${if (open) "↑" else "↓"}  ${if (open) "" else ran.joinToString("、") { it.text }.take(200)}",
+            fontSize = 12.sp, color = AdeDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { open = !open }.padding(vertical = 5.dp)
+        )
+        if (open) ran.forEach { step ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(step.text, Modifier.weight(1f), fontSize = 12.sp, color = AdeText.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (step.done > 0L) Text(formatDuration(maxOf(0L, (step.done - step.at) / 1000L)), Modifier.padding(start = 8.dp), fontSize = 11.sp, color = AdeDim)
+            }
+            CommandText(step.cmd)
         }
     }
 }

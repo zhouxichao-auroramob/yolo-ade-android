@@ -20,7 +20,7 @@ enum class Panel {
     Tasks, Tags, EditTags, New, Help, Disconnect,
     Perm, Target, Stash, Context, Away,
     ModelPicker, CrossReview, Usage, Terminal, TaskMenu, FileView,
-    Handoff, NewProject, CliVersions, Order, Stats
+    Handoff, NewProject, CliVersions, Order, Stats, Schedules
 }
 
 enum class ModelPickerMode { Task, Kid, ReviewSpec, CrossReview }
@@ -462,6 +462,73 @@ class MobileState(app: Application) : AndroidViewModel(app) {
                 "remove" -> { notice = "删掉了"; openTask("") }
                 "switch_vendor" -> { notice = "换好了，新任务读了交接接着做"; openTask(r.optString("id")) }
             }
+        }
+    }
+
+    // 定时任务（跟电脑上那页同一份）
+    internal var scheds by mutableStateOf<List<Sched>?>(null)
+    internal var schedZone by mutableStateOf<java.time.ZoneId>(java.time.ZoneId.systemDefault())
+    internal var schedCancel by mutableStateOf(emptySet<String>())
+    /** 刚删掉的：名字和撤销要用的东西 */
+    internal var schedGone by mutableStateOf<Pair<String, org.json.JSONObject>?>(null)
+    var schedScanning by mutableStateOf(false)
+    var schedErr by mutableStateOf("")
+    private var schedDevice = ""
+    fun openScheds() { schedGone = null; panel = Panel.Schedules }
+    fun loadScheds() {
+        if (!online) return
+        viewModelScope.launch { fetchScheds() }
+    }
+    private suspend fun fetchScheds() {
+        val dev = device
+        // 换了电脑：上一台的先清掉，别看着这台的名字、列着那台的定时
+        if (schedDevice != dev) { scheds = null; schedCancel = emptySet(); schedGone = null; schedDevice = dev }
+        try {
+            var n = 0
+            do {
+                val r = bridge.writeFull(dev, org.json.JSONObject().put("action", "schedules").put("id", "schedules"))
+                if (dev != device) return
+                scheds = parseScheds(r); schedScanning = r.optBoolean("scanning"); schedErr = ""
+                r.optString("zone").takeIf { it.isNotBlank() && it != "null" }?.let { z -> runCatching { schedZone = java.time.ZoneId.of(z) } }
+                schedCancel = schedCancel.filter { id -> scheds.orEmpty().any { it.id == id } }.toSet()
+                // 电脑第一次要翻一遍对话：等它翻完再取
+                if (schedScanning) kotlinx.coroutines.delay(3000)
+            } while (schedScanning && ++n < 10)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            schedErr = if (e.message == "不支持的操作") "电脑上的 ADE 要先更新到 0.2.6" else "没取到，稍后再试"
+        }
+    }
+    private fun schedWrite(action: String, x: Sched) = writeBody(action, "schedules").put("target", x.id).put("on", x.on)
+    internal fun setSched(x: Sched, on: Boolean) {
+        if (working || !online) return
+        launchAction {
+            bridge.writeFull(device, schedWrite("schedule_set", x).put("on", on))
+            notice = if (on) "接着按时跑了" else "停了，随时能再开"
+            fetchScheds()
+        }
+    }
+    internal fun deleteSched(x: Sched) {
+        if (working || !online) return
+        launchAction {
+            val r = bridge.writeFull(device, schedWrite("schedule_delete", x))
+            schedGone = r.optJSONObject("token")?.let { x.what to it }
+            fetchScheds()
+        }
+    }
+    internal fun undoSched() {
+        val (_, token) = schedGone ?: return
+        if (working || !online) return
+        launchAction {
+            bridge.writeFull(device, writeBody("schedule_undo", "schedules").put("token", token))
+            schedGone = null; notice = "恢复了"; fetchScheds()
+        }
+    }
+    internal fun cancelSched(x: Sched) {
+        if (working || !online) return
+        launchAction {
+            bridge.writeFull(device, schedWrite("schedule_cancel", x))
+            schedCancel = schedCancel + x.id; notice = "已经让它取消了"
+            viewModelScope.launch { kotlinx.coroutines.delay(32_000); fetchScheds() }
         }
     }
 

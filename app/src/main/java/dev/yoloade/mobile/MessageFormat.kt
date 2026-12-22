@@ -65,14 +65,21 @@ data class DisplayMessage(
     val role: String, // user, assistant, note, command, command-out, skill, compact, image, user-image
     val text: String,
     val at: Long,
-    val parts: List<String> = listOf(text)
+    val parts: List<String> = listOf(text),
+    val ran: List<LiveStep> = emptyList() // 说完以后做的步骤
 )
+
+data class ListItem(val depth: Int, val number: Int?, val text: String)
+
+private class ListLevel(val indent: Int, val ordered: Boolean, var next: Int)
+
+private fun indentOf(line: String): Int = line.takeWhile { it == ' ' || it == '\t' }.sumOf { c -> if (c == '\t') 4.toInt() else 1 }
 
 sealed class MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock()
     data class CodeBlock(val language: String, val code: String) : MdBlock()
-    data class BulletList(val items: List<String>) : MdBlock()
-    data class OrderedList(val start: Int, val items: List<String>) : MdBlock()
+    /** 列表：各项按顺序排，depth 是缩进到第几层，number 为空的是圆点 */
+    data class ListBlock(val items: List<ListItem>) : MdBlock()
     data class Blockquote(val lines: List<String>) : MdBlock()
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
     object HorizontalRule : MdBlock()
@@ -142,10 +149,11 @@ fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
             groups[groups.lastIndex] = prev.copy(
                 text = combined,
                 at = maxOf(prev.at, m.at),
-                parts = prev.parts + m.text
+                parts = prev.parts + m.text,
+                ran = prev.ran + m.ran
             )
         } else {
-            groups.add(DisplayMessage("${role}:${m.at}:$idx", role, m.text, m.at, listOf(m.text)))
+            groups.add(DisplayMessage("${role}:${m.at}:$idx", role, m.text, m.at, listOf(m.text), m.ran))
         }
     }
     return groups
@@ -165,9 +173,8 @@ fun parseMarkdownBlocks(text: String): List<MdBlock> {
     val lines = text.replace("\r\n", "\n").split('\n')
 
     val para = mutableListOf<String>()
-    var listType: String? = null // "ul" or "ol"
-    var listStart = 1
-    val listItems = mutableListOf<String>()
+    val listItems = mutableListOf<ListItem>()
+    val levels = mutableListOf<ListLevel>() // 现在开着的各层
     val tableRows = mutableListOf<String>()
     val quoteLines = mutableListOf<String>()
 
@@ -179,11 +186,21 @@ fun parseMarkdownBlocks(text: String): List<MdBlock> {
     }
     fun flushList() {
         if (listItems.isNotEmpty()) {
-            if (listType == "ol") out.add(MdBlock.OrderedList(listStart, listItems.toList()))
-            else out.add(MdBlock.BulletList(listItems.toList()))
+            out.add(MdBlock.ListBlock(listItems.toList()))
             listItems.clear()
         }
-        listType = null
+        levels.clear()
+    }
+    fun addItem(indent: Int, number: Int?, text: String) {
+        while (levels.size > 1 && indent < levels.last().indent) levels.removeAt(levels.lastIndex)
+        val top = levels.lastOrNull()
+        if (top == null || indent >= top.indent + 2) levels.add(ListLevel(indent, number != null, number ?: 1))
+        else if (top.ordered != (number != null)) {
+            if (levels.size == 1) flushList() else levels.removeAt(levels.lastIndex)
+            levels.add(ListLevel(indent, number != null, number ?: 1))
+        }
+        val level = levels.last()
+        listItems.add(ListItem(levels.size - 1, if (level.ordered) level.next++ else null, text))
     }
     fun flushTable() {
         if (tableRows.isNotEmpty()) {
@@ -234,7 +251,7 @@ fun parseMarkdownBlocks(text: String): List<MdBlock> {
             continue
         }
         if (line.isBlank()) {
-            flushAll()
+            flushPara(); flushTable(); flushQuote() // 各项之间空一行的还是同一个列表
             continue
         }
         if (TABLE_ROW_RE.matches(line)) {
@@ -260,25 +277,15 @@ fun parseMarkdownBlocks(text: String): List<MdBlock> {
             continue
         }
         val ul = UL_RE.matchEntire(line)
-        if (ul != null) {
+        val ol = if (ul == null) OL_RE.matchEntire(line) else null
+        if (ul != null || ol != null) {
             flushPara(); flushTable(); flushQuote()
-            if (listType != "ul") {
-                flushList()
-                listType = "ul"
-                listStart = 1
-            }
-            listItems.add(ul.groupValues[1])
+            addItem(indentOf(line), ol?.groupValues?.get(1)?.toIntOrNull(), ul?.groupValues?.get(1) ?: ol!!.groupValues[2])
             continue
         }
-        val ol = OL_RE.matchEntire(line)
-        if (ol != null) {
-            flushPara(); flushTable(); flushQuote()
-            if (listType != "ol") {
-                flushList()
-                listType = "ol"
-                listStart = ol.groupValues[1].toIntOrNull() ?: 1
-            }
-            listItems.add(ol.groupValues[2])
+        if (listItems.isNotEmpty() && indentOf(line) >= levels.first().indent + 2) {
+            // 缩进的续行接在上一项后面
+            listItems[listItems.lastIndex] = listItems.last().let { it.copy(text = it.text + "\n" + line.trim()) }
             continue
         }
         flushList(); flushTable(); flushQuote()

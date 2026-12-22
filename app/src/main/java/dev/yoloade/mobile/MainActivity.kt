@@ -681,6 +681,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
             LocalFiles.open = { path -> s.openFile(path) }
             RunCmd.run = { cmd -> s.runAsk = task.id to cmd }
             itemsIndexed(reversed, key = { _, m -> m.id }) { _, msg ->
+                Column {
                 MessageBubble(
                     msg = msg,
                     task = task,
@@ -691,6 +692,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                     },
                     loadImage = imageLoader
                 )
+                RanSteps(msg.ran)
+                }
             }
             if (detail?.more == true) {
                 item("more-up") {
@@ -820,6 +823,9 @@ private fun Settings(s: MobileState) {
         }
         if (s.devices.size > 1 && (s.drafts.values.any { it.isNotBlank() } || s.newPrompt.isNotBlank())) {
             Text(stringResource(R.string.switch_warning), color = AdeAmber, fontSize = 12.sp)
+        }
+        SettingsGroup("定时") {
+            SettingsRow("定时任务", "看、停、删", onClick = { s.openScheds() })
         }
         SettingsGroup("用量") {
             SettingsRow("用量统计", "今天 / 近 7 天 / 全部", onClick = { s.openStats() })
@@ -991,6 +997,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 Panel.TaskMenu -> "这个任务"
                 Panel.Order -> "调整项目顺序"
                 Panel.Stats -> "用量统计"
+                Panel.Schedules -> "定时任务"
                 Panel.Handoff -> "交给其他机器"
                 Panel.NewProject -> "加项目"
                 Panel.CliVersions -> "电脑上的 CLI 版本"
@@ -1267,6 +1274,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
 
                 Panel.Order -> ProjectOrder(s)
                 Panel.Stats -> StatsView(s)
+                Panel.Schedules -> SchedulesPanel(s)
                 Panel.TaskMenu -> {
                     val target = s.parent ?: return@Column
                     var name by remember(target.id) { mutableStateOf(target.title) }

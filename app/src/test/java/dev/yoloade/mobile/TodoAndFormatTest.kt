@@ -82,7 +82,7 @@ class TodoAndFormatTest {
         val blocks = parseMarkdownBlocks(grouped[2].text)
         assertTrue(blocks[0] is MdBlock.Heading)
         assertTrue(blocks[1] is MdBlock.Paragraph)
-        assertTrue(blocks[2] is MdBlock.BulletList)
+        assertTrue(blocks[2] is MdBlock.ListBlock)
         assertTrue(blocks[3] is MdBlock.CodeBlock)
         assertTrue(blocks[4] is MdBlock.Table)
         val table = blocks[4] as MdBlock.Table
@@ -173,5 +173,11 @@ class TodoAndFormatTest {
         assertEquals("去查了，结果如下：\n| a |\n| \$1 |", buildTodoReply(items, mapOf("0" to "去查了，结果如下"), mapOf("0" to "| a |\n| \$1 |"), emptyList()))
         assertEquals("查了：\$1", buildTodoReply(items, mapOf("0" to "查了：{查询结果}"), mapOf("0" to "\$1"), emptyList()))
         assertEquals("编号是 7", buildTodoReply(items, mapOf("0" to "编号是 xxx"), mapOf("0" to "7"), emptyList()))
+    }
+
+    @Test
+    fun listsKeepTheirLevels() {
+        val rows = (parseMarkdownBlocks("- 规则：\n  - 只留授权的\n  - 没有包名列的\n- 测试：\n\n1. 甲\n   续行\n   - 子项\n\n2. 乙").filterIsInstance<MdBlock.ListBlock>()).map { b -> b.items.map { "${it.depth}${it.number ?: "-"}${it.text}" } }
+        assertEquals(listOf(listOf("0-规则：", "1-只留授权的", "1-没有包名列的", "0-测试："), listOf("01甲\n续行", "1-子项", "02乙")), rows)
     }
 }

@@ -73,7 +73,7 @@ data class Task(
     val note: String = ""
 )
 
-data class Line(val role: String, val text: String, val at: Long)
+data class Line(val role: String, val text: String, val at: Long, val ran: List<LiveStep> = emptyList())
 
 data class ContextUsage(val used: Long, val window: Long) {
     val percent: Int get() = if (window <= 0L) 0 else ((used * 100L + window / 2L) / window).toInt().coerceIn(0, 100)
@@ -146,7 +146,14 @@ data class HostModel(val cli: String, val name: String, val works: Boolean?, val
 
 data class HostInfo(val id: String, val name: String, val target: String = "", val models: List<HostModel> = emptyList())
 
-data class LiveStep(val text: String, val at: Long)
+/** 一步。done：几点做完；0 = 还没结果（在跑）；-1 = 电脑上的 ADE 旧，没说 */
+data class LiveStep(val text: String, val at: Long, val cmd: String = "", val done: Long = -1L)
+
+private fun stepOf(o: JSONObject) = LiveStep(o.string("text"), o.optLong("at", 0L), o.string("cmd"), if (o.has("done")) o.optLong("done", 0L) else -1L)
+
+/** 哪几步正在做：同时发了几步时，先发的可能还在跑，不能拿最后一步当正在做的 */
+internal fun runningSteps(steps: List<LiveStep>): List<LiveStep> =
+    if (steps.any { it.done >= 0L }) steps.filter { it.done == 0L } else steps.takeLast(1)
 
 data class LiveProgress(
     val status: String,
@@ -656,7 +663,7 @@ class Bridge(private val context: Context) {
 
     private fun detail(data: JSONObject): Detail {
         val messages = data.optJSONArray("messages")?.items {
-            Line(it.string("role"), it.string("text"), it.optLong("at", 0L))
+            Line(it.string("role"), it.string("text"), it.optLong("at", 0L), it.optJSONArray("ran")?.items(::stepOf).orEmpty())
         }.orEmpty()
         val ctx = data.optJSONObject("context")?.let {
             val w = it.optLong("window", 0L)
@@ -706,9 +713,7 @@ class Bridge(private val context: Context) {
             SlashCommand(it.string("name"), it.string("desc"))
         }.orEmpty()
         val live = data.optJSONObject("live")?.let { l ->
-            val steps = l.optJSONArray("steps")?.items { st ->
-                LiveStep(st.string("text"), st.optLong("at", 0L))
-            }.orEmpty()
+            val steps = l.optJSONArray("steps")?.items(::stepOf).orEmpty()
             LiveProgress(
                 status = l.string("status"),
                 steps = steps,
