@@ -909,7 +909,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         throw if (e.message == "不支持的操作") Rejected("电脑上的 ADE 要更新到新版，才能帮手机转文字") else e
     }
 
-    /** 语音判断你说完了：哪个任务、什么时候开始倒计时（2.5 秒转完就发）；点倒计时就不发 */
+    /** 语音判断你说完了：哪个任务、什么时候开始倒计时（转完就发）；点倒计时就不发 */
     var autoSend by mutableStateOf<Pair<String, Long>?>(null)
     /** 这一圈转多久 */
     var autoSendMs = 2000L

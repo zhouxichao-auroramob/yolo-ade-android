@@ -33,12 +33,15 @@ internal object VoiceText {
     }
 }
 
+/** 发之前的圈转多久 */
+internal fun voiceRingMs(send: String): Long = when (send) { "countdown" -> 2500L; "slow" -> 3000L; else -> 5000L }
+
 /**
  * 一次按住说话的「大脑」（v3，跟电脑上一样，方案和 GPT、Gemini 一起定的）：
  * - 说的字实时写进输入框（按下前框里的字不动）
  * - 停顿（0.6 秒没新字）、松手时，把带停顿的时间线、这次说的全文、上次整理好的、最近的对话、能点的选项交给电脑上的快模型：
  *   它整理全文（合并重说、按改口改、纠正听错的名字），听出指令，判断发不发（now / countdown / slow / wait）
- * - 按住说话：松手就是说完了。说了「发了」马上发；说完了的问题 / 要求从最后一个字算起 2 秒发，拿不准的 2.5 秒，像没说完的 5 秒；只有明说先别发（hold）才不发
+ * - 按住说话：松手就是说完了。说了「发了」马上发；说完了的转 2.5 秒的圈再发，拿不准的 3 秒，像没说完的 5 秒；只有明说先别发（hold）才不发
  * - 模型只出主意，这里把关：读的是旧的（之后又说了）、你改了输入框、读失败了，都不发；指令原文必须真在最新那截里
  */
 internal class VoiceBrain(
@@ -227,8 +230,8 @@ internal class VoiceBrain(
         when (send) {
             "now" -> sendNow()
             "countdown", "slow", "wait" -> {
-                val quiet = System.currentTimeMillis() - lastWordAt
-                arm(((when (send) { "countdown" -> 2000L; "slow" -> 2500L; else -> 5000L }) - quiet).coerceAtLeast(600L)); if (armed == null) end()
+                // 圈每次都转满：判断花的时间不从里面扣，不然只闪一下就发了，来不及拦
+                arm(voiceRingMs(send)); if (armed == null) end()
             }
             else -> { s.notice = "先不发，字留着"; end() }
         }
