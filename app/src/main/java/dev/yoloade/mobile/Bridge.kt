@@ -149,13 +149,13 @@ data class HostModel(val cli: String, val name: String, val works: Boolean?, val
 data class HostInfo(val id: String, val name: String, val target: String = "", val models: List<HostModel> = emptyList())
 
 /** 一步。done：几点做完；0 = 还没结果（在跑）；-1 = 电脑上的 ADE 旧，没说 */
-data class LiveStep(val text: String, val at: Long, val cmd: String = "", val done: Long = -1L, val out: String = "", val failed: Boolean = false, val id: String = "", val files: List<Edited> = emptyList())
+data class LiveStep(val text: String, val at: Long, val cmd: String = "", val done: Long = -1L, val out: String = "", val failed: Boolean = false, val id: String = "", val files: List<Edited> = emptyList(), val sum: String = "")
 
 /** 这一步改了的文件：加了几行、删了几行 */
 data class Edited(val path: String, val add: Int, val del: Int)
 
 private fun stepOf(o: JSONObject) = LiveStep(o.string("text"), o.optLong("at", 0L), o.string("cmd"), if (o.has("done")) o.optLong("done", 0L) else -1L, o.string("out"), o.optBoolean("failed"), o.string("id"),
-    o.optJSONArray("files")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { Edited(it.string("path"), it.optInt("add"), it.optInt("del")) } } }.orEmpty())
+    o.optJSONArray("files")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { Edited(it.string("path"), it.optInt("add"), it.optInt("del")) } } }.orEmpty(), o.string("sum"))
 
 /** 哪几步正在做：同时发了几步时，先发的可能还在跑，不能拿最后一步当正在做的 */
 internal fun runningSteps(steps: List<LiveStep>): List<LiveStep> =

@@ -18,4 +18,9 @@ class EditsTest {
         assertEquals(listOf("npm run dev"), otherJobs(jobs, listOf(LiveStep("等一下", 1, cmd = "for i in 1 2; do\n  echo a; done"))).map { it.cmd })
         assertEquals(2, otherJobs(jobs, emptyList()).size)
     }
+
+    @Test fun stepsShowTheSummaryOrTheirOwnNotes() {
+        assertEquals("核对发布结果", ranSummary(listOf(LiveStep("运行 Check a", 1, sum = "核对发布结果"), LiveStep("运行 Check b", 2))))
+        assertEquals("Check a、读取 b.kt", ranSummary(listOf(LiveStep("运行 Check a", 1), LiveStep("读取 b.kt", 2), LiveStep("运行 Check a", 3))))
+    }
 }

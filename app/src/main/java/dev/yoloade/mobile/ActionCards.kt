@@ -786,11 +786,16 @@ internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Uni
             }
         }
         if (!allFiles && edits.size > 6) Text("还有 ${edits.size - 6} 个文件 ↓", Modifier.clickable { allFiles = true }.padding(vertical = 5.dp), fontSize = 12.sp, color = AdeBlue)
-        Text(
-            "${ran.size} 步${ran.count { it.failed }.let { n -> if (n > 0) "（$n 步没成）" else "" }} ${if (open) "↑" else "↓"}",
-            fontSize = 12.sp, color = AdeDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { open = !open }.padding(vertical = 5.dp)
-        )
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { open = !open }.padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(ranSummary(ran), Modifier.weight(1f, fill = false), fontSize = 12.5.sp, color = AdeDim, maxLines = if (open) 3 else 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${ran.size} 步${ran.count { it.failed }.let { n -> if (n > 0) "（$n 步没成）" else "" }} ${if (open) "↑" else "↓"}",
+                fontSize = 11.5.sp, color = AdeDim.copy(alpha = 0.7f), maxLines = 1
+            )
+        }
         if (open) ran.forEach { step ->
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(step.text, Modifier.weight(1f), fontSize = 12.sp, color = if (step.failed) AdeRed else AdeText.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -801,6 +806,11 @@ internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Uni
         }
     }
 }
+
+/** 这几步做了什么：电脑写好的一句总结；还没写好（或电脑上的 ADE 旧）就列每步的说明 */
+internal fun ranSummary(ran: List<LiveStep>): String =
+    ran.map { it.sum }.filter { it.isNotBlank() }.joinToString("；")
+        .ifEmpty { ran.map { it.text.removePrefix("运行 ") }.distinct().take(6).joinToString("、") }
 
 /** 一段回复里改过的文件：同一个文件改几次的合成一条，带上是哪几步 */
 internal fun editsOf(ran: List<LiveStep>): List<Pair<Edited, List<String>>> =
