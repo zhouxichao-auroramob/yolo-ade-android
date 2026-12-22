@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+*.key
+app/src/main/res/raw/host.der
+dist/
+/relay/target/
+/relay/ade-relay
+__pycache__/

@@ -1,0 +1,6 @@
+<resources>
+    <string name="zxing_app_name">扫码登录</string>
+    <string name="zxing_button_ok">确定</string>
+    <string name="zxing_msg_default_status">请将登录二维码放入扫描框内。</string>
+    <string name="zxing_msg_camera_framework_bug">无法打开相机。请检查相机权限，或返回后用邮箱登录。</string>
+</resources>

@@ -1,0 +1,820 @@
+package dev.yoloade.mobile
+
+import android.content.Context
+import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.UnknownHostException
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+
+data class Project(
+    val id: String,
+    val name: String,
+    val addedAt: Long = 0L,
+    val pathDisplay: String = "",
+    val status: String = "",
+    /** 置顶的时间（毫秒），0 是没置顶 */
+    val pinned: Long = 0L,
+    /** 在电脑左栏里排第几（你排的顺序） */
+    val order: Int = Int.MAX_VALUE
+)
+
+data class JobCmd(val cmd: String, val secs: Long)
+
+data class Task(
+    val id: String,
+    val project: String,
+    val parent: String,
+    val role: String,
+    val title: String,
+    val status: String,
+    val attention: String,
+    val tags: List<String>,
+    val model: String,
+    val lastAt: Long,
+    val jobs: Int,
+    val createdAt: Long = 0L,
+    val effort: String = "",
+    val terminal: Boolean = false,
+    val cli: String = "",
+    val jobCmds: List<JobCmd> = emptyList(),
+    val reportKind: String = "",
+    /** 置顶的时间（毫秒），0 是没置顶 */
+    val pinned: Long = 0L,
+    /** CLI 自己开的子代理：(名字, 在不在跑) */
+    val subs: List<Pair<String, Boolean>> = emptyList(),
+    /** 状态的具体说法（接待：正在处理谁的消息 / 在等消息），没有就按状态写 */
+    val note: String = ""
+)
+
+data class Line(val role: String, val text: String, val at: Long)
+
+data class ContextUsage(val used: Long, val window: Long) {
+    val percent: Int get() = if (window <= 0L) 0 else ((used * 100L + window / 2L) / window).toInt().coerceIn(0, 100)
+}
+
+data class ActivityInfo(val doing: String, val said: String, val recent: List<String>)
+
+data class AskOption(val label: String, val description: String)
+
+data class AskQuestion(
+    val question: String,
+    val header: String,
+    val multi: Boolean,
+    val options: List<AskOption>
+)
+
+data class AskingPrompt(
+    val targetId: String,
+    val fromRole: String,
+    val tool: String,
+    val questions: List<AskQuestion>
+)
+
+data class TermMenuOption(val key: String, val rawLabel: String, val shownLabel: String)
+
+data class TermMenuPrompt(
+    val targetId: String,
+    val fromRole: String,
+    val question: String,
+    val title: String,
+    val detail: List<String>,
+    val options: List<TermMenuOption>,
+    val screen: String
+)
+
+data class SlashCommand(val name: String, val desc: String)
+
+/** works：Mac 检测时这个型号试过一句，回不上来是 false（套餐里没有、下线了）；没试过为 null */
+data class ModelVariant(val id: String, val name: String, val efforts: List<String>, val works: Boolean? = null, val fail: String = "")
+
+/** 这台电脑上装了、但检测没过的工具（选模型时收起来，点开看原因） */
+data class BadModel(val name: String, val fail: String)
+
+data class ModelInfo(
+    val cli: String,
+    val name: String,
+    val defaultVariant: String,
+    val defaultEffort: String,
+    val variants: List<ModelVariant>
+)
+
+data class ModelSpec(val cli: String, val model: String = "", val effort: String = "")
+
+data class UsageWindow(val label: String, val used: Double, val resetsAt: Long)
+
+data class AccountUsage(
+    val cli: String,
+    val plan: String,
+    val windows: List<UsageWindow>,
+    val note: String,
+    val at: Long
+) {
+    /** 顶上那个小表显示的：每周的额度（有好几个每周的取最高）；没有每周的才看别的。跟电脑上一样 */
+    val peakPercent: Int get() = (windows.filter { it.label.contains("周") || it.label.contains("week", true) }.ifEmpty { windows })
+        .maxOfOrNull { it.used }?.let { kotlin.math.round(it).toInt() } ?: 0
+}
+
+/** 远程机器上的一个 CLI：检测能不能用、为什么，有哪些型号 */
+data class HostModel(val cli: String, val name: String, val works: Boolean?, val fail: String, val variants: List<ModelVariant>)
+
+data class HostInfo(val id: String, val name: String, val target: String = "", val models: List<HostModel> = emptyList())
+
+data class LiveStep(val text: String, val at: Long)
+
+data class LiveProgress(
+    val status: String,
+    val steps: List<LiveStep>,
+    val started: Long,
+    val ended: Long,
+    val count: Int,
+    val interrupted: Boolean,
+    val problem: String,
+    val problemKind: String
+)
+
+data class Detail(
+    val messages: List<Line>,
+    val menu: Boolean,
+    val context: ContextUsage? = null,
+    val activity: ActivityInfo? = null,
+    val perm: String = "",
+    val more: Boolean = false,
+    val asking: AskingPrompt? = null,
+    val termMenu: TermMenuPrompt? = null,
+    val slash: List<SlashCommand> = emptyList(),
+    val live: LiveProgress? = null,
+    val kidSpec: ModelSpec? = null,
+    val reviewSpec: ModelSpec? = null,
+    val reviewOff: Boolean = true,
+    val compactAt: Int? = null,
+    val terminalScreen: String = "",
+    /** 你的话还没送到（终端起来又关了，电脑在重试）：对齐 Mac 的「还没送到 · 取回」 */
+    val stuck: StuckSend? = null,
+    /** 电脑猜的下一句（一轮做完才有） */
+    val suggest: String = ""
+) {
+    val lastAt get() = messages.lastOrNull()?.at ?: 0L
+}
+
+/** hung：收下话没动静，电脑已经重开再送（why 是整句说明） */
+data class StuckSend(val text: String, val tries: Int, val why: String, val hung: Boolean = false)
+
+data class ProjectSummary(
+    val dot: String,
+    val attentionCount: Int,
+    val runningCount: Int,
+    val idleCount: Int,
+    val taskCount: Int,
+    val createdAt: Long,
+    val latestAt: Long
+)
+
+data class Overview(
+    val projects: List<Project>,
+    val tasks: List<Task>,
+    val quickPrompts: List<String> = emptyList(),
+    val models: List<ModelInfo> = emptyList(),
+    val usage: List<AccountUsage> = emptyList(),
+    val hosts: List<HostInfo> = emptyList(),
+    val badModels: List<BadModel> = emptyList()
+) {
+    // 性能：列表每次重组都会反复问「谁的子任务」「显示什么状态」，以前每问一次就把全部任务扫一遍（O(n²)）。
+    // Overview 不会变（每次推来都是新的一份），算过的记下来
+    private val kidsOf by lazy { tasks.groupBy { it.parent } }
+    private val byId by lazy { tasks.associateBy { it.id } }
+    private val descMemo = java.util.concurrent.ConcurrentHashMap<String, List<Task>>()
+    private val shownMemo = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val latestMemo = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val summaryMemo = java.util.concurrent.ConcurrentHashMap<String, ProjectSummary>()
+
+    fun children(id: String): List<Task> = kidsOf[id].orEmpty()
+
+    fun descendants(id: String): List<Task> = descMemo.getOrPut(id) {
+        val direct = children(id)
+        direct + direct.flatMap { children(it.id) }
+    }
+
+    fun working(task: Task) = task.status == "busy"
+
+    fun shownStatus(task: Task): String = shownMemo.getOrPut(task.id) { shownStatusOf(task) }
+
+    private fun shownStatusOf(task: Task): String {
+        if (task.attention.isNotEmpty()) return "attn"
+        if (!working(task) && task.jobs > 0) return "bgrun"
+        if (task.parent.isEmpty() && descendants(task.id).any { it.attention.isNotEmpty() }) return "attn"
+        if (task.status == "idle" && children(task.id).any { it.note.isEmpty() && (working(it) || it.jobs > 0) }) return "wait"
+        if (task.parent.isNotEmpty() && !working(task)) {
+            return when {
+                task.reportKind == "ask" -> "asking"
+                task.reportKind.isNotEmpty() -> "handed"
+                task.status == "idle" -> "stopped"
+                else -> task.status
+            }
+        }
+        // 「等你回复」只算 24 小时：一天都没回就当没在跑（跟电脑上一样）
+        if (task.status == "idle" && task.lastAt > 0 && System.currentTimeMillis() - task.lastAt > 24 * 3_600_000L) return "ended"
+        return task.status
+    }
+
+    fun latestAt(task: Task): Long = latestMemo.getOrPut(task.id) {
+        maxOf(task.lastAt, descendants(task.id).maxOfOrNull { it.lastAt } ?: 0L)
+    }
+
+    fun pending(task: Task): String = task.attention.ifEmpty {
+        descendants(task.id).firstOrNull { it.attention.isNotEmpty() }?.let {
+            listOf(it.role.ifBlank { it.model }, it.attention)
+                .filter { text -> text.isNotBlank() }
+                .joinToString(" · ")
+        }.orEmpty()
+    }
+
+    fun attentionItems(task: Task): List<Task> = tasks.filter {
+        it.attention.isNotEmpty() && (
+            it.id == task.id ||
+                it.parent == task.id ||
+                byId[it.parent]?.parent == task.id
+            )
+    }
+
+    val roots by lazy {
+        val ids = tasks.mapTo(hashSetOf()) { it.id }
+        // 置顶的在最前面（新置顶的在前），其余按最近有动静的
+        tasks.filter { it.parent !in ids }.sortedWith(
+            compareByDescending<Task> { it.pinned }
+                .thenByDescending { latestAt(it) }
+                .thenByDescending { it.createdAt }
+                .thenBy { it.id }
+        )
+    }
+
+    fun projectSummary(project: Project): ProjectSummary = summaryMemo.getOrPut(project.id) { projectSummaryOf(project) }
+
+    private fun projectSummaryOf(project: Project): ProjectSummary {
+        val all = tasks.filter { it.project == project.id }
+        val projectRoots = roots.filter { it.project == project.id }
+        val attnCount = projectRoots.count { shownStatus(it) == "attn" }
+        val runCount = all.count {
+            val st = shownStatus(it)
+            working(it) || st == "bgrun" || st == "wait" || it.jobs > 0
+        }
+        val idleCount = projectRoots.count {
+            val st = shownStatus(it)
+            st == "idle" || (st !in setOf("attn", "busy", "bgrun", "wait") && it.terminal)
+        }
+        val dot = when {
+            all.any { it.attention.isNotEmpty() } || attnCount > 0 -> "attn"
+            runCount > 0 -> "run"
+            all.any { it.terminal || it.status == "idle" } -> "idle"
+            project.status == "run" -> "run"
+            project.status == "idle" -> "idle"
+            else -> "done"
+        }
+        val earliestTask = all.mapNotNull { t ->
+            when {
+                t.createdAt > 0L -> t.createdAt
+                t.lastAt > 0L -> t.lastAt
+                else -> null
+            }
+        }.minOrNull() ?: 0L
+        val createdAt = if (project.addedAt > 0L) project.addedAt else earliestTask
+        val latestTaskAt = all.maxOfOrNull { it.lastAt } ?: 0L
+        val latestAt = maxOf(latestTaskAt, createdAt)
+        return ProjectSummary(dot, attnCount, runCount, idleCount, projectRoots.size, createdAt, latestAt)
+    }
+
+    fun sortedProjects(filterTag: String = ""): List<Project> {
+        val groups = roots.filter { filterTag.isBlank() || filterTag in it.tags }.groupBy { it.project }
+        // 顺序固定：置顶的在前，其余跟电脑左栏一样按你排的（从任务退回来还在原来的位置）
+        return projects
+            .filter { filterTag.isEmpty() || it.id in groups }
+            .sortedWith(compareByDescending<Project> { it.pinned }.thenBy { it.order }.thenBy { it.name.lowercase() })
+    }
+
+    val pendingCount get() = roots.count { pending(it).isNotEmpty() }
+}
+
+private fun JSONObject.string(key: String) = if (!has(key) || isNull(key)) "" else optString(key, "")
+private fun <T> JSONArray.items(block: (JSONObject) -> T) = List(length()) { block(getJSONObject(it)) }
+private fun JSONArray.strings() = List(length()) { optString(it, "") }
+
+class Rejected(message: String) : IOException(message)
+
+data class Update(val device: String, val devices: Map<String, String>, val overview: Overview?, val detail: Detail?)
+
+fun mergeMessages(before: List<Line>, keep: Int, tail: List<Line>): List<Line> {
+    if (keep !in 0..before.size) throw IOException("消息顺序异常，正在重新同步")
+    return before.take(keep) + tail
+}
+
+fun loginTicket(contents: String): String? = Regex("ade-login:v[12]:([a-zA-Z0-9_-]{43})(?::[0-9a-f]{64})?").matchEntire(contents)?.groupValues?.get(1)
+
+/** 扫码登录的二维码里带的电脑证书指纹（v2 才有） */
+fun loginFingerprint(contents: String): String? = Regex("ade-login:v2:[a-zA-Z0-9_-]{43}:([0-9a-f]{64})").matchEntire(contents)?.groupValues?.get(1)
+
+fun sha256Hex(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+/** 给人对的安全码：指纹前 24 位，四个一组（跟电脑上显示的一样） */
+fun safetyCode(fp: String): String = fp.take(24).uppercase().chunked(4).joinToString(" ")
+
+class Bridge(private val context: Context) {
+    private val preferences = context.getSharedPreferences("relay", Context.MODE_PRIVATE)
+    @Volatile private var token = ""
+    var email = ""
+        private set
+    private val cloudCert by lazy { context.resources.openRawResource(R.raw.cloud).use { it.readBytes() } }
+
+    private fun tls(socket: Socket, host: String, der: ByteArray): SSLSocket {
+        val certificate = CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
+        val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null)
+            setCertificateEntry("peer", certificate)
+        }
+        val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        factory.init(trust)
+        val sockets = SSLContext.getInstance("TLS").apply { init(null, factory.trustManagers, null) }.socketFactory
+        val secure = sockets.createSocket(socket, host, 443, true) as SSLSocket
+        secure.soTimeout = 12000
+        secure.startHandshake()
+        certificate.checkValidity()
+        if (secure.session.peerCertificates.firstOrNull() != certificate) throw SSLException("证书不匹配")
+        return secure
+    }
+
+    // ---- 证书钉住：服务器只负责转发，证书是它转过来的；手机自己记住每台电脑证书的指纹，换了就不连 ----
+    // 扫码登录时二维码里带着指纹（不经过服务器）；邮箱登录的，第一次连上时记住
+    fun rememberScanned(fp: String) {
+        val set = preferences.getStringSet("scanned-fp", emptySet()).orEmpty() + fp
+        preferences.edit().putStringSet("scanned-fp", set).apply()
+    }
+
+    /** 你选的那台电脑：记在手机上，重启、升级后还是它；连不上也不自己换到别的电脑 */
+    var chosenDevice: String
+        get() = preferences.getString("chosen-device", "").orEmpty()
+        set(v) { preferences.edit().putString("chosen-device", v).apply() }
+
+    fun pinned(device: String): String = preferences.getString("pin:$device", "").orEmpty()
+
+    /** 重新信任这台电脑（用户在两边核对过安全码以后） */
+    fun forgetPin(device: String) { preferences.edit().remove("pin:$device").apply() }
+
+    private fun checkPin(device: String, der: ByteArray) {
+        if (device.isEmpty()) return
+        val fp = sha256Hex(der)
+        val pin = pinned(device)
+        if (pin.isEmpty()) {
+            preferences.edit().putString("pin:$device", fp).apply()
+            return
+        }
+        if (pin != fp) {
+            val scanned = preferences.getStringSet("scanned-fp", emptySet()).orEmpty()
+            // 刚扫码登录过这台电脑的新证书：换成新的
+            if (fp in scanned) { preferences.edit().putString("pin:$device", fp).apply(); return }
+            throw SSLException("这台电脑的安全码变了（${safetyCode(fp)}），没连。确认是你自己重装或换了电脑：在电脑上打开「多设备」重新扫码登录，或在手机「设置」里点「重新信任」")
+        }
+    }
+
+    private fun cipherKey(): SecretKey {
+        val alias = "ade.mobile.relay"
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    suspend fun restore() = withContext(Dispatchers.IO) {
+        preferences.edit().remove("session").apply()
+        val stored = preferences.getString("cloud", null) ?: return@withContext false
+        runCatching {
+            val data = Base64.decode(stored, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, cipherKey(), GCMParameterSpec(128, data.copyOf(12)))
+            val session = JSONObject(String(cipher.doFinal(data, 12, data.size - 12)))
+            email = session.getString("email")
+            token = session.getString("token")
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun login(action: String, email: String, value: String) = withContext(Dispatchers.IO) {
+        val field = when (action) {
+            "redeem" -> "ticket"
+            "code" -> "code"
+            else -> "password"
+        }
+        val session = account(JSONObject().put("action", action).put("kind", "phone").put("email", email.trim()).put(field, value))
+        if (action != "mail") {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, cipherKey())
+            val bytes = cipher.iv + cipher.doFinal(session.toString().toByteArray())
+            preferences.edit().putString("cloud", Base64.encodeToString(bytes, Base64.NO_WRAP)).apply()
+            this@Bridge.email = session.getString("email")
+            token = session.getString("token")
+        }
+    }
+
+    fun disconnect(): String {
+        preferences.edit().clear().apply()
+        val old = token
+        token = ""
+        email = ""
+        return old
+    }
+
+    suspend fun revoke(old: String) = withContext(Dispatchers.IO) {
+        account(JSONObject().put("action", "logout").put("token", old))
+    }
+
+    @Volatile private var retryDnsAt = 0L
+
+    private fun cloud(raw: Socket, body: JSONObject): SSLSocket {
+        val address = if (SystemClock.elapsedRealtime() < retryDnsAt) "121.43.132.225" else try {
+            InetAddress.getByName("ade.apitonx.com").hostAddress!!
+        } catch (_: UnknownHostException) {
+            retryDnsAt = SystemClock.elapsedRealtime() + 300_000L
+            "121.43.132.225"
+        }
+        raw.connect(InetSocketAddress(address, 443), 8000)
+        raw.soTimeout = 12000
+        raw.tcpNoDelay = true
+        raw.getOutputStream().write(65)
+        return tls(raw, "ade.apitonx.com", cloudCert).apply { send(body) }
+    }
+
+    private fun Socket.send(body: JSONObject) {
+        getOutputStream().apply { write((body.toString() + "\n").toByteArray()); flush() }
+    }
+
+    private fun parse(line: String?): JSONObject {
+        val result = JSONObject(line ?: throw IOException("已断开连接"))
+        if (result.has("error")) throw Rejected(result.getString("error"))
+        return result
+    }
+
+    private fun account(body: JSONObject) = Socket().use { raw ->
+        cloud(raw, body).use { parse(it.getInputStream().bufferedReader().readLine()) }
+    }
+
+    private fun devices(data: JSONObject): Map<String, String> {
+        val rows = data.getJSONObject("devices")
+        return rows.keys().asSequence().associateWith { rows.getString(it) }
+    }
+
+    suspend fun devices() = withContext(Dispatchers.IO) {
+        devices(account(JSONObject().put("action", "devices").put("token", token)))
+    }
+
+    private fun route(raw: Socket, device: String, block: (JSONObject, SSLSocket?) -> Unit) {
+        val req = JSONObject().put("action", "connect").put("device", device).put("token", token)
+        cloud(raw, req).use { outer ->
+            val data = parse(outer.getInputStream().bufferedReader().readLine())
+            if (data.optBoolean("offline")) return block(data, null)
+            // 第二层 TLS 直达 Mac。外层连接仅用于认证和分配同账号的在线电脑。
+            val der = Base64.decode(data.getString("cert"), Base64.DEFAULT)
+            checkPin(data.optString("device", device), der)
+            tls(outer, "desktop.local", der).use { block(data, it) }
+        }
+    }
+
+    fun watch(device: String, id: String, limit: Int = 60): Flow<Update> = callbackFlow {
+        val raw = Socket()
+        val job = launch(Dispatchers.IO) {
+            try {
+                route(raw, device) { link, socket ->
+                    val available = devices(link)
+                    if (socket == null) {
+                        trySend(Update(device, available, null, null))
+                        return@route
+                    }
+                    require(id.none { it.isISOControl() })
+                    socket.getOutputStream().apply {
+                        val extra = if (limit > 60) "X-ADE-Limit: $limit\r\n" else ""
+                        write("GET /events HTTP/1.1\r\nHost: desktop.local\r\nAccept: text/event-stream\r\nX-ADE-Task: $id\r\n$extra\r\n".toByteArray())
+                        flush()
+                    }
+                    val reader = socket.getInputStream().bufferedReader()
+                    socket.soTimeout = 6500
+                    if (reader.readLine() != "HTTP/1.1 200 OK") throw IOException("订阅失败")
+                    while (reader.readLine()?.isNotEmpty() == true) { }
+                    val state = JSONObject()
+                    var current: Detail? = null
+                    while (isActive) {
+                        val line = reader.readLine() ?: throw IOException("电脑已断开")
+                        if (!line.startsWith("data: ")) continue
+                        val data = parse(line.substring(6))
+                        for (field in listOf("projects", "tasks", "quickPrompts", "models", "badModels", "usage", "hosts")) {
+                            if (data.has(field) && !data.isNull(field)) state.put(field, data.getJSONArray(field))
+                        }
+                        if (data.has("detail")) {
+                            current = data.optJSONObject("detail")?.let { delta ->
+                                val patch = detail(delta)
+                                patch.copy(messages = mergeMessages(current?.messages.orEmpty(), delta.optInt("keep"), patch.messages))
+                            }
+                        }
+                        trySend(Update(link.getString("device"), available, overview(state), current))
+                    }
+                }
+                close()
+            } catch (e: Exception) {
+                close(e)
+            }
+        }
+        awaitClose { raw.close(); job.cancel() }
+    }.conflate()
+
+    private fun overview(data: JSONObject): Overview {
+        val projects = data.optJSONArray("projects")?.items {
+            Project(
+                id = it.string("id"),
+                name = it.string("name"),
+                addedAt = it.optLong("addedAt", 0L),
+                pathDisplay = it.string("pathDisplay"),
+                status = it.string("status"),
+                pinned = it.optLong("pinned", 0L),
+                order = it.optLong("order", Int.MAX_VALUE.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            )
+        }.orEmpty()
+        val tasks = data.optJSONArray("tasks")?.items { row ->
+            val tags = row.optJSONArray("tags")?.strings().orEmpty()
+            val cli = row.string("cli")
+            val rawModel = row.string("model")
+            val modelDisplay = rawModel.ifBlank { toolName(cli) }
+            val jobCmds = row.optJSONArray("jobCmds")?.items { j ->
+                JobCmd(j.string("cmd"), j.optLong("secs", 0L))
+            }.orEmpty()
+            val reportKind = row.optJSONObject("report")?.string("kind").orEmpty()
+            Task(
+                id = row.string("id"),
+                project = row.string("project"),
+                parent = row.string("parent"),
+                role = row.string("role"),
+                title = row.string("title"),
+                status = row.string("status"),
+                attention = context.attentionText(row.string("attention")),
+                tags = tags,
+                model = modelDisplay,
+                lastAt = row.optLong("lastAt", 0L),
+                jobs = row.optInt("jobs", 0),
+                createdAt = row.optLong("createdAt", 0L),
+                effort = row.string("effort"),
+                terminal = row.optBoolean("terminal", false),
+                cli = cli,
+                jobCmds = jobCmds,
+                reportKind = reportKind,
+                pinned = row.optLong("pinned", 0L),
+                subs = row.optJSONArray("subs")?.items { x -> x.string("name") to x.optBoolean("running", false) }.orEmpty(),
+                note = row.string("note")
+            )
+        }.orEmpty()
+        val quickPrompts = data.optJSONArray("quickPrompts")?.strings()?.filter { it.isNotBlank() }.orEmpty()
+        val models = data.optJSONArray("models")?.items { m ->
+            val variants = m.optJSONArray("variants")?.items { v ->
+                ModelVariant(
+                    v.string("id"), v.string("name"), v.optJSONArray("efforts")?.strings().orEmpty(),
+                    works = if (v.has("works") && !v.isNull("works")) v.optBoolean("works") else null,
+                    fail = v.string("fail")
+                )
+            }.orEmpty()
+            ModelInfo(
+                cli = m.string("cli"),
+                name = m.string("name"),
+                defaultVariant = m.string("defaultVariant"),
+                defaultEffort = m.string("defaultEffort"),
+                variants = variants
+            )
+        }.orEmpty()
+        val usage = data.optJSONArray("usage")?.items { u ->
+            val windows = u.optJSONArray("windows")?.items { w ->
+                UsageWindow(w.string("label"), w.optDouble("used", 0.0), w.optLong("resets_at", 0L))
+            }.orEmpty()
+            AccountUsage(
+                cli = u.string("cli"),
+                plan = u.string("plan"),
+                windows = windows,
+                note = u.string("note"),
+                at = u.optLong("at", 0L)
+            )
+        }.orEmpty()
+        val hosts = data.optJSONArray("hosts")?.items { h ->
+            HostInfo(
+                h.string("id"), h.string("name"), h.string("target"),
+                h.optJSONArray("models")?.items { m ->
+                    HostModel(
+                        m.string("cli"), m.string("name"),
+                        if (m.has("works") && !m.isNull("works")) m.optBoolean("works") else null,
+                        m.string("fail"),
+                        m.optJSONArray("variants")?.items { v ->
+                            ModelVariant(v.string("id"), v.string("name"), v.optJSONArray("efforts")?.strings().orEmpty(),
+                                works = if (v.has("works") && !v.isNull("works")) v.optBoolean("works") else null, fail = v.string("fail"))
+                        }.orEmpty()
+                    )
+                }.orEmpty()
+            )
+        }.orEmpty()
+        val badModels = data.optJSONArray("badModels")?.items { b -> BadModel(b.string("name"), b.string("fail")) }.orEmpty()
+        return Overview(projects, tasks, quickPrompts, models, usage, hosts, badModels)
+    }
+
+    private fun parseSpec(obj: JSONObject?): ModelSpec? {
+        if (obj == null) return null
+        val cli = obj.string("cli")
+        if (cli.isBlank()) return null
+        return ModelSpec(cli, obj.string("model"), obj.string("effort"))
+    }
+
+    private fun detail(data: JSONObject): Detail {
+        val messages = data.optJSONArray("messages")?.items {
+            Line(it.string("role"), it.string("text"), it.optLong("at", 0L))
+        }.orEmpty()
+        val ctx = data.optJSONObject("context")?.let {
+            val w = it.optLong("window", 0L)
+            if (w > 0L) ContextUsage(it.optLong("used", 0L), w) else null
+        }
+        val act = data.optJSONObject("activity")?.let {
+            val doing = it.string("doing")
+            val said = it.string("said")
+            val recent = it.optJSONArray("recent")?.strings()?.filter { s -> s.isNotBlank() }.orEmpty()
+            if (doing.isNotBlank() || said.isNotBlank() || recent.isNotEmpty()) ActivityInfo(doing, said, recent) else null
+        }
+        val asking = data.optJSONObject("asking")?.let { a ->
+            val qs = a.optJSONArray("questions")?.items { q ->
+                val opts = q.optJSONArray("options")?.items { o ->
+                    AskOption(o.string("label"), o.string("description"))
+                }.orEmpty()
+                AskQuestion(q.string("question"), q.string("header"), q.optBoolean("multi", false), opts)
+            }.orEmpty()
+            if (qs.isNotEmpty()) {
+                AskingPrompt(a.string("targetId"), a.string("fromRole"), a.string("tool"), qs)
+            } else null
+        }
+        val termMenu = data.optJSONObject("termMenu")?.let { m ->
+            val rawOpts = m.optJSONArray("options")
+            val shownArr = m.optJSONArray("shown")
+            val opts = if (rawOpts != null) {
+                List(rawOpts.length()) { idx ->
+                    val pair = rawOpts.optJSONArray(idx)
+                    val k = pair?.optString(0, "").orEmpty()
+                    val raw = pair?.optString(1, "").orEmpty()
+                    val shown = shownArr?.optString(idx, raw)?.ifBlank { raw } ?: raw
+                    TermMenuOption(k, raw, shown)
+                }
+            } else emptyList()
+            val detailLines = m.optJSONArray("detail")?.strings().orEmpty()
+            TermMenuPrompt(
+                targetId = m.string("targetId"),
+                fromRole = m.string("fromRole"),
+                question = m.string("question"),
+                title = m.string("title"),
+                detail = detailLines,
+                options = opts,
+                screen = m.string("screen")
+            )
+        }
+        val slash = data.optJSONArray("slash")?.items {
+            SlashCommand(it.string("name"), it.string("desc"))
+        }.orEmpty()
+        val live = data.optJSONObject("live")?.let { l ->
+            val steps = l.optJSONArray("steps")?.items { st ->
+                LiveStep(st.string("text"), st.optLong("at", 0L))
+            }.orEmpty()
+            LiveProgress(
+                status = l.string("status"),
+                steps = steps,
+                started = l.optLong("started", 0L),
+                ended = l.optLong("ended", 0L),
+                count = l.optInt("count", steps.size),
+                interrupted = l.optBoolean("interrupted", false),
+                problem = l.string("problem"),
+                problemKind = l.string("problem_kind")
+            )
+        }
+        val compactAt = if (data.has("compactAt") && !data.isNull("compactAt")) data.optInt("compactAt") else null
+        return Detail(
+            messages = messages,
+            menu = data.optBoolean("menu", false),
+            context = ctx,
+            activity = act,
+            perm = data.string("perm"),
+            more = data.optBoolean("more", false),
+            asking = asking,
+            termMenu = termMenu,
+            slash = slash,
+            live = live,
+            kidSpec = parseSpec(data.optJSONObject("kidSpec")),
+            reviewSpec = parseSpec(data.optJSONObject("reviewSpec")),
+            reviewOff = data.optBoolean("reviewOff", true),
+            compactAt = compactAt,
+            terminalScreen = data.string("terminalScreen"),
+            stuck = data.optJSONObject("stuck")?.let { StuckSend(it.string("text"), it.optInt("tries", 1), it.string("why"), it.optBoolean("hung")) },
+            suggest = data.string("suggest")
+        )
+    }
+
+    suspend fun write(
+        device: String,
+        action: String,
+        id: String,
+        text: String,
+        requestId: UUID,
+        lastAt: Long = 0,
+        cli: String = "",
+        direct: Boolean = false,
+        mentions: Map<String, String> = emptyMap()
+    ): String {
+        val body = JSONObject()
+            .put("action", action)
+            .put("id", id)
+            .put("requestId", requestId.toString())
+            .put("text", text)
+            .put("lastAt", lastAt)
+            .put("cli", cli)
+        if (direct) body.put("direct", true)
+        if (mentions.isNotEmpty()) body.put("mentions", JSONObject(mentions as Map<*, *>))
+        return writeJson(device, body)
+    }
+
+    /** 向电脑要一张图（电脑缩好的 JPEG）。size 480 是缩略图，1600 是点开看的大图 */
+    suspend fun image(device: String, id: String, path: String, size: Int): ByteArray = withContext(Dispatchers.IO) {
+        var bytes: ByteArray? = null
+        Socket().use { raw ->
+            route(raw, device) { _, socket ->
+                if (socket == null) throw Rejected("电脑已离线，请稍后再试")
+                socket.send(JSONObject().put("action", "image").put("id", id).put("path", path).put("size", size))
+                val data = parse(socket.getInputStream().bufferedReader().readLine()).getString("data")
+                bytes = android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+            }
+        }
+        bytes ?: throw IOException("连接中断")
+    }
+
+    /** 要等电脑做一会儿的请求（录音转文字、改错字）：单独放宽等待时间 */
+    suspend fun ask(device: String, body: JSONObject, waitMs: Int): JSONObject = withContext(Dispatchers.IO) {
+        var result: JSONObject? = null
+        Socket().use { raw ->
+            route(raw, device) { _, socket ->
+                if (socket == null) throw Rejected("电脑已离线，请稍后再试")
+                socket.soTimeout = waitMs
+                socket.send(body)
+                result = parse(socket.getInputStream().bufferedReader().readLine())
+            }
+        }
+        result ?: throw IOException("连接中断")
+    }
+
+    /** 写操作，要回复里的全部字段（比如取回时电脑还回来的那句话） */
+    suspend fun writeFull(device: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        var result: JSONObject? = null
+        Socket().use { raw ->
+            route(raw, device) { _, socket ->
+                if (socket == null) throw Rejected("电脑已离线，请稍后再试")
+                socket.send(body)
+                result = parse(socket.getInputStream().bufferedReader().readLine())
+            }
+        }
+        result ?: throw IOException("连接中断")
+    }
+
+    suspend fun writeJson(device: String, body: JSONObject): String = withContext(Dispatchers.IO) {
+        var result: String? = null
+        Socket().use { raw ->
+            route(raw, device) { _, socket ->
+                if (socket == null) throw Rejected("电脑已离线，请稍后再试")
+                socket.send(body)
+                result = parse(socket.getInputStream().bufferedReader().readLine()).optString("id", "")
+            }
+        }
+        result ?: throw IOException("连接中断")
+    }
+}

@@ -1,0 +1,551 @@
+package dev.yoloade.mobile
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+internal val AdeBlue = Color(0xFF91AEFF)
+internal val AdeAmber = Color(0xFFFFBE57)
+internal val AdeGreen = Color(0xFF60DFA2)
+internal val AdeRed = Color(0xFFFF7A7A)
+internal val AdeDim = Color(0xFFACB7CE)
+internal val AdeText = Color(0xFFF1F4FC)
+internal val AdeCard = Color(0xFF151E30)
+internal val AdeSubtle = Color(0xFF202C42)
+internal val AdeCodeBg = Color(0xFF0D1422)
+internal val AdeBg = Color(0xFF0B101C)
+internal val AdeBorder = Color(0xFF2C3B57)
+internal val AdeShape = RoundedCornerShape(16.dp)
+
+private val INLINE_TOKEN_RE = Regex(
+    "`([^`]+)`|\\*\\*([^*]+)\\*\\*|\\*([^*\n]+)\\*|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|\\[([^\\]]+)]\\(<([^>]+)>\\)|\\[([^\\]]+)]\\(([^)\\s]+)\\)|(https?://[^\\s<>\"）)，。、]+)"
+)
+
+private fun AnnotatedString.Builder.fileLink(label: String, target: String) {
+    val path = target.removePrefix("file://").substringBefore('#')
+    val style = SpanStyle(fontFamily = FontFamily.Monospace, color = AdeBlue, background = Color(0xFF1B2942))
+    if (LocalFiles.isLocal(path)) {
+        pushLink(LinkAnnotation.Clickable("file", TextLinkStyles(style.copy(textDecoration = TextDecoration.Underline))) { LocalFiles.open?.invoke(path) })
+    } else pushStyle(style)
+    append(label)
+    pop()
+}
+
+/** 消息里一条看着能跑的命令：点了用 ! 在电脑上这个任务的终端里跑（Claude Code / Gemini / Codex 都认行首的 !），对齐 Mac */
+internal object RunCmd {
+    @Volatile var run: ((String) -> Unit)? = null
+    private val WORDS = "bash sh zsh source cd npm npx pnpm yarn bun node deno python python3 pip pip3 uv git gh brew open make cargo go swift xcodebuild xcrun chmod cat tail head grep rg curl docker kubectl adb flutter gradle mvn java ssh scp rsync tar unzip mkdir cp mv lsof kill pkill env export ade codex claude agy gemini".split(" ").toSet()
+    /** 常见命令 + 至少一个参数；bash/sh 要跟脚本路径或 -c；「bash 3.2」「/bin/bash」「git」不算 */
+    fun isCmd(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.length > 400 || t.contains('\n')) return false
+        if (Regex("^\\./\\S").containsMatchIn(t)) return true
+        val w = t.split(Regex("\\s+"))
+        if (w.size < 2 || w[0] !in WORDS) return false
+        if (Regex("^v?\\d+(\\.\\d+)*[a-z]?$", RegexOption.IGNORE_CASE).matches(w[1])) return false
+        if (w[0] in setOf("bash", "sh", "zsh", "source")) return Regex("^-c$|/|\\.(sh|bash|zsh)$").containsMatchIn(w[1])
+        return true
+    }
+    /** 句子里夹着的（`swift test`、`bash .../start.sh`）多半是在说它：行内的要带路径 / 参数、没有省略号才算 */
+    fun isInlineCmd(raw: String): Boolean = isCmd(raw) && !raw.contains("...") && !raw.contains('…') && Regex("\\s(-{1,2}\\w|\\.{0,2}/|~/)").containsMatchIn(raw)
+}
+
+internal fun buildInlineMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+    var cursor = 0
+    for (m in INLINE_TOKEN_RE.findAll(text)) {
+        if (m.range.first > cursor) {
+            append(text.substring(cursor, m.range.first))
+        }
+        when {
+            // 代码样式里写的是电脑上的文件路径（汇报、日志）：点了在手机上打开
+            m.groupValues[1].isNotEmpty() && LocalFiles.isLocal(m.groupValues[1]) -> {
+                val path = m.groupValues[1].trim()
+                pushLink(LinkAnnotation.Clickable("file", TextLinkStyles(SpanStyle(fontFamily = FontFamily.Monospace, color = AdeBlue, background = Color(0xFF1B2942), textDecoration = TextDecoration.Underline))) { LocalFiles.open?.invoke(path) })
+                append(" $path ")
+                pop()
+            }
+            m.groupValues[1].isNotEmpty() && RunCmd.run != null && RunCmd.isInlineCmd(m.groupValues[1]) -> {
+                val cmd = m.groupValues[1].trim()
+                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0xFF1C2A40), color = Color(0xFFBDD2FF), fontSize = 13.sp))
+                append("\u2009$cmd\u2009")
+                pop()
+                pushLink(LinkAnnotation.Clickable("run", TextLinkStyles(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = AdeBlue, background = Color(0xFF1B2942)))) { RunCmd.run?.invoke(cmd) })
+                append(" ! ")
+                pop()
+            }
+            m.groupValues[1].isNotEmpty() -> {
+                pushStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = Color(0xFF1C2A40),
+                        color = Color(0xFFBDD2FF),
+                        fontSize = 13.sp
+                    )
+                )
+                append("\u2009${m.groupValues[1]}\u2009")
+                pop()
+            }
+            m.groupValues[2].isNotEmpty() -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White))
+                append(m.groupValues[2])
+                pop()
+            }
+            m.groupValues[3].isNotEmpty() -> {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                append(m.groupValues[3])
+                pop()
+            }
+            m.groupValues[4].isNotEmpty() && m.groupValues[5].isNotEmpty() -> {
+                pushLink(
+                    LinkAnnotation.Url(
+                        url = m.groupValues[5],
+                        styles = TextLinkStyles(SpanStyle(color = AdeBlue, textDecoration = TextDecoration.Underline))
+                    )
+                )
+                append(m.groupValues[4])
+                pop()
+            }
+            // [文字](<路径>)、[文字](路径)：指向电脑上的文件，点了在手机上打开（看不了的类型只显示）
+            m.groupValues[6].isNotEmpty() && m.groupValues[7].isNotEmpty() -> fileLink(m.groupValues[6], m.groupValues[7])
+            m.groupValues[8].isNotEmpty() && m.groupValues[9].isNotEmpty() -> fileLink(m.groupValues[8], m.groupValues[9])
+            m.groupValues[10].isNotEmpty() -> {
+                val url = m.groupValues[10]
+                pushLink(
+                    LinkAnnotation.Url(
+                        url = url,
+                        styles = TextLinkStyles(SpanStyle(color = AdeBlue, textDecoration = TextDecoration.Underline))
+                    )
+                )
+                append(url)
+                pop()
+            }
+        }
+        cursor = m.range.last + 1
+    }
+    if (cursor < text.length) {
+        append(text.substring(cursor))
+    }
+}
+
+@Composable
+internal fun MarkdownContent(
+    text: String,
+    onCopyCode: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val blocks = parseMarkdownBlocks(text)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is MdBlock.Heading -> {
+                    val size = when {
+                        block.level <= 2 -> 17.sp
+                        block.level == 3 -> 16.sp
+                        else -> 15.sp
+                    }
+                    Text(
+                        text = buildInlineMarkdown(block.text),
+                        fontSize = size,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        lineHeight = (size.value + 7).sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+
+                is MdBlock.Paragraph -> {
+                    Text(
+                        text = buildInlineMarkdown(block.lines.joinToString("\n")),
+                        fontSize = 15.sp,
+                        lineHeight = 24.sp,
+                        color = Color(0xFFE2E8F0)
+                    )
+                }
+
+                is MdBlock.CodeBlock -> {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AdeCodeBg)
+                            .border(1.dp, AdeBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF131D30))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                block.language.ifBlank { "code" },
+                                fontSize = 11.sp,
+                                color = AdeDim,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (RunCmd.run != null && RunCmd.isCmd(block.code)) Text(
+                                "! 跑",
+                                fontSize = 11.sp,
+                                color = AdeBlue,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { RunCmd.run?.invoke(block.code.trim()) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                            Text(
+                                "复制",
+                                fontSize = 11.sp,
+                                color = AdeBlue,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onCopyCode(block.code) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = block.code,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.5.sp,
+                            lineHeight = 19.sp,
+                            color = Color(0xFFD8E4FF),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(10.dp)
+                        )
+                    }
+                }
+
+                is MdBlock.BulletList -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        block.items.forEach { item ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                Text("•", color = AdeBlue, fontSize = 15.sp, modifier = Modifier.width(16.dp))
+                                Text(
+                                    text = buildInlineMarkdown(item),
+                                    fontSize = 15.sp,
+                                    lineHeight = 22.sp,
+                                    color = AdeText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is MdBlock.OrderedList -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        block.items.forEachIndexed { index, item ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                Text(
+                                    "${block.start + index}.",
+                                    color = AdeBlue,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.widthIn(min = 22.dp).padding(end = 4.dp)
+                                )
+                                Text(
+                                    text = buildInlineMarkdown(item),
+                                    fontSize = 15.sp,
+                                    lineHeight = 22.sp,
+                                    color = AdeText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is MdBlock.Blockquote -> {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF11192B))
+                            .padding(vertical = 8.dp, horizontal = 10.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .width(3.dp)
+                                .heightIn(min = 20.dp)
+                                .background(AdeBlue, RoundedCornerShape(2.dp))
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            text = buildInlineMarkdown(block.lines.joinToString("\n")),
+                            fontSize = 14.sp,
+                            lineHeight = 21.sp,
+                            color = AdeDim,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                is MdBlock.Table -> {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, AdeBorder, RoundedCornerShape(8.dp))
+                    ) {
+                        Row(Modifier.background(Color(0xFF1B2740))) {
+                            block.headers.forEach { cell ->
+                                Text(
+                                    text = buildInlineMarkdown(cell),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    modifier = Modifier.widthIn(min = 84.dp, max = 180.dp).padding(8.dp, 6.dp)
+                                )
+                            }
+                        }
+                        block.rows.forEachIndexed { idx, row ->
+                            HorizontalDivider(color = AdeBorder)
+                            Row(Modifier.background(if (idx % 2 == 0) AdeCodeBg else Color(0xFF111A2B))) {
+                                for (col in block.headers.indices) {
+                                    Text(
+                                        text = buildInlineMarkdown(row.getOrElse(col) { "" }),
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                        color = AdeText,
+                                        modifier = Modifier.widthIn(min = 84.dp, max = 180.dp).padding(8.dp, 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MdBlock.HorizontalRule -> {
+                    HorizontalDivider(color = AdeBorder, modifier = Modifier.padding(vertical = 2.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MessageBubble(
+    msg: DisplayMessage,
+    task: Task,
+    foldTodo: Boolean,
+    onCopy: (String) -> Unit,
+    onOpenShortId: (String) -> Unit,
+    loadImage: ImageLoader? = null
+) {
+    // 点开看的那张图
+    var viewing by remember { mutableStateOf<String?>(null) }
+    viewing?.let { ImageViewer(it, loadImage) { viewing = null } }
+    when (msg.role) {
+        "compact" -> {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HorizontalDivider(Modifier.weight(1f), color = AdeBorder)
+                Text(
+                    msg.text.ifBlank { "上下文已压缩" },
+                    fontSize = 11.sp,
+                    color = AdeDim,
+                    modifier = Modifier.padding(horizontal = 10.dp)
+                )
+                HorizontalDivider(Modifier.weight(1f), color = AdeBorder)
+            }
+        }
+
+        "command" -> {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Surface(color = Color(0xFF1B2B4B), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, AdeBorder)) {
+                    Text(
+                        msg.text,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        color = AdeBlue,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        "command-out" -> {
+            Text(
+                msg.text,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                color = AdeDim,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AdeCodeBg)
+                    .padding(10.dp)
+            )
+        }
+
+        "skill" -> {
+            val name = extractSkillName(msg.text)
+            Surface(color = Color(0xFF172238), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, AdeBorder)) {
+                Text(
+                    "用了技能「$name」",
+                    fontSize = 12.sp,
+                    color = AdeDim,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        "image", "user-image" -> {
+            val mine = msg.role == "user-image"
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+                msg.parts.forEach { path ->
+                    val fileName = path.substringAfterLast('/')
+                    ChatImage(path, if (mine) "图片：$fileName" else "查看了图片：$fileName", mine, loadImage) { viewing = it }
+                }
+            }
+        }
+
+        "note" -> {
+            val chips = parseAdeNotes(msg.text)
+            if (chips.isEmpty()) return
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("收到", fontSize = 11.sp, color = AdeDim)
+                    chips.take(6).forEach { chip ->
+                        val chipColor = when {
+                            chip.what == "交回了" -> AdeGreen
+                            chip.what == "在问" || chip.what == "在等用户确认" -> AdeAmber
+                            chip.what == "阶段进展" || chip.what.startsWith("等的确认") -> AdeBlue
+                            else -> AdeDim
+                        }
+                        Surface(
+                            color = Color(0xFF152036),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, chipColor.copy(alpha = 0.4f)),
+                            modifier = Modifier.clickable { onOpenShortId(chip.shortId) }
+                        ) {
+                            Text(
+                                "${chip.role} ${if (chip.what.startsWith("等的确认")) "已处理确认" else chip.what}",
+                                fontSize = 11.5.sp,
+                                color = chipColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    if (msg.at > 0L) {
+                        Text(formatTime(msg.at), fontSize = 11.sp, color = AdeDim.copy(alpha = 0.7f))
+                    }
+                }
+            }
+        }
+
+        else -> {
+            val mine = msg.role == "user"
+            val sender = when {
+                mine -> "我"
+                msg.role == "assistant" -> toolName(task.cli.ifBlank { "claude" })  // 对齐 Mac：写哪家，不写型号原名
+                else -> "系统"
+            }
+            // 你发的话：「[图1：/路径]」只留「[图1]」，图摆在气泡下面
+            val shots = if (mine) attachedImages(msg.text) else emptyList()
+            val displayText = if (!mine && foldTodo) stripTodoSection(msg.text) else if (mine) hideAttachmentPaths(msg.text) else msg.text
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(sender, fontSize = 12.sp, color = AdeDim, fontWeight = FontWeight.Medium)
+                    if (msg.at > 0L) {
+                        Text(formatTime(msg.at), fontSize = 11.sp, color = AdeDim.copy(alpha = 0.72f))
+                    }
+                    Text(
+                        "复制",
+                        fontSize = 11.sp,
+                        color = AdeDim.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { onCopy(msg.text) }
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+                // 你的话：浅一点的蓝气泡；它的回复：不套卡片，直接排在页面上（读起来像文档）
+                Box(
+                    if (mine) Modifier
+                        .padding(top = 5.dp)
+                        .widthIn(max = 560.dp)
+                        .clip(RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp))
+                        .background(Color(0xFF1F3257))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                    else Modifier.padding(top = 6.dp).fillMaxWidth()
+                ) {
+                    if (mine) {
+                        Text(
+                            text = withMentionMarks(buildInlineMarkdown(displayText)),
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp,
+                            color = AdeText
+                        )
+                    } else {
+                        MarkdownContent(displayText, onCopyCode = onCopy)
+                    }
+                }
+                shots.forEach { path -> ChatImage(path, "图片：${path.substringAfterLast('/')}", true, loadImage) { viewing = it } }
+            }
+        }
+    }
+}
+
+
+private val MENTION_RE = Regex("@「[^」\\n]{1,60}」")
+private val MENTION_STYLE = androidx.compose.ui.text.SpanStyle(color = AdeBlue, background = AdeBlue.copy(alpha = 0.18f), fontWeight = FontWeight.Medium)
+
+/** @「任务」：蓝字蓝底的一块（发出去的话里、输入框里一样） */
+internal fun withMentionMarks(t: androidx.compose.ui.text.AnnotatedString): androidx.compose.ui.text.AnnotatedString {
+    val hits = MENTION_RE.findAll(t.text).toList()
+    if (hits.isEmpty()) return t
+    return androidx.compose.ui.text.AnnotatedString.Builder(t).apply { hits.forEach { addStyle(MENTION_STYLE, it.range.first, it.range.last + 1) } }.toAnnotatedString()
+}
+
+/** 输入框用：只上色，不改字（光标位置不变） */
+internal val MentionHighlight = androidx.compose.ui.text.input.VisualTransformation { text ->
+    androidx.compose.ui.text.input.TransformedText(withMentionMarks(text), androidx.compose.ui.text.input.OffsetMapping.Identity)
+}

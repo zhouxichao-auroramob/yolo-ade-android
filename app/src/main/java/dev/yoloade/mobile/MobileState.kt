@@ -1,0 +1,1149 @@
+package dev.yoloade.mobile
+
+import androidx.compose.ui.graphics.asImageBitmap
+
+import android.app.Application
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.runtime.*
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import javax.net.ssl.SSLException
+
+enum class Panel {
+    Tasks, Tags, EditTags, New, Help, Disconnect,
+    Perm, Target, Stash, Context, Away,
+    ModelPicker, CrossReview, Usage, Terminal, TaskMenu, FileView,
+    Handoff, NewProject, CliVersions, Order, Stats
+}
+
+enum class ModelPickerMode { Task, Kid, ReviewSpec, CrossReview }
+
+data class StashEntry(val text: String, val at: Long)
+
+data class FileContent(val name: String, val kind: String, val text: String, val loading: Boolean = false)
+
+const val DEFAULT_AWAY_TEXT = "我睡觉了，按最佳实践来处理问题吧，不要碰线上的代码和配置"
+
+class MobileState(app: Application) : AndroidViewModel(app) {
+    private val bridge = Bridge(app)
+    private val uiPrefs = app.getSharedPreferences("ade_ui", Context.MODE_PRIVATE)
+    private fun text(id: Int) = getApplication<Application>().getString(id)
+    var signedIn by mutableStateOf(false)
+    var restoring by mutableStateOf(true)
+    var working by mutableStateOf(false)
+    var online by mutableStateOf(false)
+    var settings by mutableStateOf(false)
+    var panel by mutableStateOf<Panel?>(null)
+    var overview by mutableStateOf(Overview(emptyList(), emptyList()))
+    var taskId by mutableStateOf("")
+    var projectId by mutableStateOf("")
+    var tag by mutableStateOf("")
+    // 会话列表的搜索（标题、项目名里有这几个字的）
+    var query by mutableStateOf("")
+    var detail by mutableStateOf<Detail?>(null)
+    /** 刚发出去、电脑那边还没回显的话（任务 id, 内容）：先摆在对话里，不等 */
+    var outbox by mutableStateOf<Pair<String, String>?>(null)
+    /** 输入框里 @ 过的任务：标题 → 任务 id（发的时候一起带上，电脑附上它的结论） */
+    val mentions = mutableMapOf<String, String>()
+    /** 首页项目列表滚到的位置（离开首页也留着） */
+    val homeList = androidx.compose.foundation.lazy.LazyListState()
+    /** 每个任务上次拿到的内容（最多 30 个），打开任务时先摆它 */
+    private val detailCache = LinkedHashMap<String, Detail>()
+    var error by mutableStateOf("")
+    var notice by mutableStateOf("")
+    /** 刚点了确认 / 回答的任务 → 时间：要你处理横条 8 秒内不再提同一个确认 */
+    val menuPickedAt = androidx.compose.runtime.mutableStateMapOf<String, Long>()
+    fun justPicked(): Set<String> { val now = System.currentTimeMillis(); return menuPickedAt.filterValues { now - it < 8000 }.keys }
+    /** 点了消息里命令后面的「!」：先问一句再在电脑上跑 */
+    var runAsk by mutableStateOf<Pair<String, String>?>(null)
+    var newPrompt by mutableStateOf("")
+    var newCli by mutableStateOf("")
+    var awayText by mutableStateOf(uiPrefs.getString("away_text", DEFAULT_AWAY_TEXT)?.ifBlank { DEFAULT_AWAY_TEXT } ?: DEFAULT_AWAY_TEXT)
+    var focusMode by mutableStateOf(false)
+    var modelPickerMode by mutableStateOf(ModelPickerMode.Task)
+    var reviewFocus by mutableStateOf("")
+    var reviewDraftSpec by mutableStateOf<ModelSpec?>(null)
+    val feedExpanded = mutableStateListOf<String>()
+    val drafts = mutableStateMapOf<String, String>()
+    val sendTargets = mutableStateMapOf<String, String>() // mainTaskId -> childTaskId
+    val stashes = mutableStateMapOf<String, List<StashEntry>>()
+    val hiddenTodos = mutableStateListOf<String>()
+    val msgLimits = mutableStateMapOf<String, Int>()
+    private val draftAt = mutableMapOf<String, Long>()
+    private val lastTask = mutableMapOf<String, String>()
+    private val requests = mutableMapOf<Triple<String, String, String>, UUID>()
+
+    val selected get() = overview.tasks.find { it.id == taskId }
+    val parent get() = selected?.let { t -> overview.roots.find { it.id == t.parent } ?: t }
+    val conflict get() = draftAt[taskId]?.let { at -> detail?.lastAt?.let { it != at } } == true
+
+    /** App 自己的新版：直连看不到 / 下不动时，找已配对的电脑帮忙 */
+    internal val update = AppUpdate(app) { body, ms -> if (signedIn && device.isNotEmpty()) bridge.ask(device, body, ms) else null }
+    fun installUpdate() { viewModelScope.launch { update.install() } }
+    fun checkUpdate() { viewModelScope.launch { val ok = update.check(); notice = if (!ok) "没连上更新地址，稍后再试" else if (update.release == null) "已经是最新版" else "有新版 ${update.release!!.version}"; update.hidden = 0 } }
+
+    init {
+        loadStashes()
+        viewModelScope.launch {
+            delay(5000)
+            while (true) { delay(if (update.check()) 6 * 3600_000L else 600_000L) }
+        }
+        viewModelScope.launch {
+            signedIn = bridge.restore()
+            device = bridge.chosenDevice
+            restoring = false
+        }
+    }
+
+    val email get() = bridge.email
+    var device by mutableStateOf("")
+    var devices by mutableStateOf<Map<String, String>>(emptyMap())
+    var streamKey by mutableStateOf(0)
+    var sendingTask by mutableStateOf("")
+    var requestingCode by mutableStateOf(false)
+    var resendAt by mutableLongStateOf(0L)
+    var sentTo by mutableStateOf("")
+
+    private fun loadStashes() {
+        val raw = uiPrefs.getString("stashes", null) ?: return
+        runCatching {
+            val obj = JSONObject(raw)
+            obj.keys().forEach { tid ->
+                val arr = obj.optJSONArray(tid) ?: return@forEach
+                val list = List(arr.length()) { i ->
+                    val item = arr.getJSONObject(i)
+                    StashEntry(item.optString("text"), item.optLong("at"))
+                }.filter { it.text.isNotBlank() }
+                if (list.isNotEmpty()) stashes[tid] = list
+            }
+        }
+    }
+
+    private fun persistStashes() {
+        val obj = JSONObject()
+        stashes.forEach { (tid, list) ->
+            if (list.isNotEmpty()) {
+                val arr = JSONArray()
+                list.take(20).forEach { arr.put(JSONObject().put("text", it.text).put("at", it.at)) }
+                obj.put(tid, arr)
+            }
+        }
+        uiPrefs.edit().putString("stashes", obj.toString()).apply()
+    }
+
+    fun stashList(id: String): List<StashEntry> = stashes[id].orEmpty()
+
+    fun stashDraft(id: String) {
+        val cur = drafts[id].orEmpty()
+        if (cur.isBlank()) return
+        val updated = (listOf(StashEntry(cur, System.currentTimeMillis())) + stashList(id)).take(20)
+        stashes[id] = updated
+        persistStashes()
+        drafts.remove(id)
+        draftAt.remove(id)
+        notice = text(R.string.stashed)
+    }
+
+    fun restoreStash(id: String, index: Int) {
+        val list = stashList(id).toMutableList()
+        if (index !in list.indices) return
+        val picked = list.removeAt(index)
+        val cur = drafts[id].orEmpty()
+        if (cur.isNotBlank()) list.add(0, StashEntry(cur, System.currentTimeMillis()))
+        if (list.isEmpty()) stashes.remove(id) else stashes[id] = list.take(20)
+        persistStashes()
+        drafts[id] = picked.text
+        draftAt[id] = detail?.lastAt ?: 0L
+        panel = null
+    }
+
+    fun deleteStash(id: String, index: Int) {
+        val list = stashList(id).toMutableList()
+        if (index !in list.indices) return
+        list.removeAt(index)
+        if (list.isEmpty()) stashes.remove(id) else stashes[id] = list
+        persistStashes()
+    }
+
+    fun saveAwayText(value: String) {
+        val clean = value.trim().ifBlank { DEFAULT_AWAY_TEXT }
+        awayText = clean
+        uiPrefs.edit().putString("away_text", clean).apply()
+        panel = null
+        notice = text(R.string.away_saved)
+    }
+
+    fun hideTodo(key: String) {
+        if (key.isNotEmpty() && key !in hiddenTodos) hiddenTodos.add(key)
+    }
+
+    fun activeSendTarget(mainId: String): Task? {
+        val chosen = sendTargets[mainId] ?: return null
+        val kid = overview.tasks.find { it.id == chosen && it.parent == mainId && it.terminal }
+        if (kid == null) {
+            sendTargets.remove(mainId)
+            return null
+        }
+        return kid
+    }
+
+    fun liveChildren(mainId: String): List<Task> = overview.children(mainId).filter { it.terminal }
+
+    fun loadMoreMessages(id: String) {
+        val current = msgLimits[id] ?: 60
+        msgLimits[id] = (current + 200).coerceAtMost(600)
+        streamKey++
+    }
+
+    fun login(action: String, email: String, value: String) = launchAction {
+        requestingCode = action == "mail"
+        try {
+            bridge.login(action, email, value)
+        } finally {
+            requestingCode = false
+        }
+        if (action == "mail") {
+            sentTo = email.trim()
+            resendAt = SystemClock.elapsedRealtime() + 60_000L
+            notice = text(R.string.mail_requested)
+        } else {
+            signedIn = true
+            settings = false
+            error = ""
+        }
+    }
+
+    fun scan(contents: String) {
+        val ticket = loginTicket(contents)
+        loginFingerprint(contents)?.let { bridge.rememberScanned(it) }
+        if (ticket == null) error = text(R.string.wrong_qr)
+        else login("redeem", "", ticket)
+    }
+
+    fun pinnedFingerprint(): String = if (device.isEmpty()) "" else bridge.pinned(device)
+
+    /** 核对过安全码以后：忘掉记住的指纹，下次连上时重新记 */
+    fun retrust() {
+        if (device.isEmpty()) return
+        bridge.forgetPin(device)
+        notice = "下次连上时记住这台电脑新的安全码"
+        streamKey++
+    }
+
+    fun forget() {
+        val old = bridge.disconnect()
+        if (old.isNotEmpty()) viewModelScope.launch { runCatching { bridge.revoke(old) } }
+        signedIn = false
+        sentTo = ""
+        resendAt = 0L
+        devices = emptyMap()
+        switchDevice("")
+    }
+
+    fun switchDevice(id: String) {
+        streamKey++
+        device = id
+        bridge.chosenDevice = id
+        overview = Overview(emptyList(), emptyList())
+        drafts.clear()
+        draftAt.clear()
+        sendTargets.clear()
+        msgLimits.clear()
+        requests.clear()
+        lastTask.clear()
+        newPrompt = ""
+        tag = ""
+        projectId = ""
+        error = ""
+        notice = ""
+        online = false
+        settings = false
+        openTask("")
+    }
+
+    suspend fun refreshDevices() {
+        val key = streamKey
+        runCatching { bridge.devices() }.onSuccess { if (key == streamKey) devices = it }
+    }
+
+    // 连不上电脑：别把屏幕清空，留着上一次的项目、任务和对话照常能看（只是不能操作），连上了自动换成新的
+    private fun offline() {
+        online = false
+        if (panel != Panel.Disconnect && panel != Panel.Help) panel = null
+    }
+
+    private fun fail(e: Exception) {
+        if (e is CancellationException) throw e
+        outbox = null
+        if (e is Rejected) {
+            if (e.message == "请重新登录") forget()
+            error = text(errorText(e.message))
+        } else {
+            if (signedIn && working && online) {
+                error = text(R.string.unconfirmed)
+                return
+            }
+            if (signedIn) offline()
+            error = text(
+                when {
+                    e is SSLException -> R.string.secure_failure
+                    signedIn -> R.string.connection_lost
+                    else -> R.string.login_network
+                }
+            )
+        }
+    }
+
+    // 对话里的图：按「路径 + 大小」缓存最近 40 张，滚来滚去不重复要
+    private val images = object : LinkedHashMap<String, androidx.compose.ui.graphics.ImageBitmap>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, androidx.compose.ui.graphics.ImageBitmap>?) = size > 40
+    }
+
+    /** 向电脑要这张图；电脑离线、图不在了、不让看都返回 null（界面上退回只写文件名） */
+    suspend fun loadImage(path: String, size: Int): androidx.compose.ui.graphics.ImageBitmap? {
+        val key = "$size:$path"
+        synchronized(images) { images[key] }?.let { return it }
+        val id = taskId
+        if (device.isEmpty() || id.isEmpty()) return null
+        val bytes = runCatching { bridge.image(device, id, path, size) }.getOrNull() ?: return null
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val img = bmp.asImageBitmap()
+        synchronized(images) { images[key] = img }
+        return img
+    }
+
+    /** 连不上从什么时候开始的（0 = 连着）：网络抖一下不算断，悄悄重连；连续 12 秒都不行才说「电脑断开」 */
+    private var downSince = 0L
+    private fun shaky(): Boolean {
+        val now = System.currentTimeMillis()
+        if (downSince == 0L) downSince = now
+        return online && now - downSince < 12_000
+    }
+
+    suspend fun stream() {
+        val key = streamKey
+        val id = taskId
+        val limit = msgLimits[id] ?: 60
+        while (signedIn && key == streamKey && taskId == id) {
+            try {
+                bridge.watch(device, id, limit).collect { update ->
+                    if (key != streamKey || taskId != id) return@collect
+                    devices = update.devices
+                    if (update.overview == null) {
+                        if (!shaky()) { offline(); error = text(R.string.desktop_offline) }
+                    } else if (device.isNotEmpty() && update.device != device) {
+                        // 不是你选的那台（服务器把你分到了另一台）：不认，当成你那台暂时连不上
+                        offline()
+                        error = "${devices[device] ?: "你选的电脑"} 暂时连不上，显示的是上次的内容；要看别的电脑去「设置 → 切换电脑」"
+                    } else {
+                        if (device.isEmpty()) { device = update.device; bridge.chosenDevice = update.device }
+                        overview = update.overview
+                        if (id.isNotEmpty() && selected == null) {
+                            openTask("")
+                            notice = text(R.string.task_gone)
+                        } else {
+                            detail = update.detail
+                            update.detail?.let { if (id.isNotEmpty()) { detailCache[id] = it; if (detailCache.size > 30) detailCache.keys.firstOrNull()?.let(detailCache::remove) } }
+                        }
+                        if (!online) error = ""
+                        online = true
+                        downSince = 0L
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                // 刚断的头 12 秒：界面照旧（还算连着），每隔一会儿再连；超过了才报断开
+                if (key == streamKey && taskId == id && (e is Rejected || !shaky())) fail(e)
+            }
+            delay(if (downSince != 0L && online) 600 else 1200)
+        }
+    }
+
+    private fun launchAction(block: suspend () -> Unit) {
+        if (working) return
+        working = true
+        error = ""
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                working = false
+            }
+            sendingTask = ""
+        }
+    }
+
+    fun openTask(id: String) {
+        panel = null
+        if (taskId == id && id.isNotEmpty()) return
+        taskId = id
+        // 进过的任务：先摆上次的内容（不再每次都「正在加载消息…」），新的到了再换
+        detail = if (id.isEmpty()) null else detailCache[id]
+        if (id.isNotEmpty()) {
+            settings = false
+            parent?.let { lastTask[it.project] = it.id; projectId = it.project }
+        }
+    }
+
+    fun openProject(project: Project, tasks: List<Task>) {
+        projectId = project.id
+        val target = tasks.find { it.id == lastTask[project.id] } ?: tasks.firstOrNull()
+        if (target == null) panel = Panel.New else openTask(target.id)
+    }
+
+    fun changeDraft(value: String) {
+        drafts[taskId] = value
+        if (value.isBlank()) draftAt.remove(taskId)
+        else draftAt[taskId] = detail?.lastAt ?: 0
+    }
+
+    // 发送固定短语（要你做的、常用的话、我先睡了、/compact）：不动输入框里写了一半的草稿
+    fun sendFixed(id: String, text: String) {
+        if (working || !online || text.isBlank()) return
+        val at = detail?.lastAt ?: 0L
+        val key = Triple("send-fixed", id, text)
+        val requestId = requests.getOrPut(key) { UUID.randomUUID() }
+        val keyAtStart = streamKey
+        sendingTask = id
+        outbox = id to text.trim()
+        launchAction {
+            try {
+                bridge.write(device, "send", id, text, requestId, at, "")
+            } catch (e: Rejected) {
+                if (e.message?.contains("结果未知") != true) requests.remove(key)
+                throw e
+            }
+            if (keyAtStart != streamKey) return@launchAction
+            requests.remove(key)
+            notice = this.text(R.string.sent)
+        }
+    }
+
+    /** 「还没送到 · 取回」：电脑不再重试，那句话放回输入框（输入框里有字就接在后面） */
+    fun takeBack(id: String) {
+        if (working || !online) return
+        val requestId = UUID.randomUUID()
+        launchAction {
+            val r = bridge.writeFull(device, org.json.JSONObject().put("action", "take_back").put("id", id).put("requestId", requestId.toString()))
+            val back = r.optString("text").trim()
+            if (back.isNotEmpty()) {
+                val cur = drafts[id].orEmpty()
+                drafts[id] = if (cur.isBlank()) back else cur + "\n" + back
+            }
+            notice = if (back.isNotEmpty()) "取回了，在输入框里" else "已停止重试"
+        }
+    }
+
+    /** 任务菜单：改名 / 归档 / 删掉 / 换一家接着做（跟电脑上任务菜单一样） */
+    fun taskAction(action: String, id: String, text: String = "", spec: ModelSpec? = null) {
+        if (working || !online || id.isEmpty()) return
+        launchAction {
+            val body = org.json.JSONObject().put("action", action).put("id", id).put("requestId", UUID.randomUUID().toString()).put("text", text)
+            if (spec != null) body.put(
+                "spec",
+                org.json.JSONObject().put("cli", spec.cli)
+                    .put("model", spec.model.ifBlank { null } ?: org.json.JSONObject.NULL)
+                    .put("effort", spec.effort.ifBlank { null } ?: org.json.JSONObject.NULL)
+            )
+            val r = bridge.writeFull(device, body)
+            panel = null
+            when (action) {
+                "rename" -> notice = "改好了"
+                "archive" -> { notice = "归档了，电脑上还能找回"; openTask("") }
+                "remove" -> { notice = "删掉了"; openTask("") }
+                "switch_vendor" -> { notice = "换好了，新任务读了交接接着做"; openTask(r.optString("id")) }
+            }
+        }
+    }
+
+    /** 用量统计（跟电脑上「用量」面板同一份） */
+    var stats by mutableStateOf<org.json.JSONObject?>(null)
+    var statsRange by mutableStateOf("week")
+    fun openStats() {
+        panel = Panel.Stats
+        if (!online) return
+        viewModelScope.launch {
+            stats = runCatching {
+                bridge.writeFull(device, org.json.JSONObject().put("action", "stats").put("id", "stats").put("tz", java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()).toLong()))
+            }.getOrNull() ?: stats
+        }
+    }
+
+    /** 项目顺序：写回电脑左栏（两边一样） */
+    fun setProjectOrder(ids: List<String>) {
+        if (working || !online) return
+        launchAction {
+            bridge.writeFull(device, org.json.JSONObject().put("action", "set_order").put("id", "rail").put("requestId", UUID.randomUUID().toString()).put("ids", org.json.JSONArray(ids)))
+            notice = "顺序排好了，电脑上也一样"
+        }
+    }
+
+    /** 置顶 / 取消置顶（任务或项目） */
+    fun setPin(kind: String, id: String, on: Boolean) {
+        if (working || !online || id.isEmpty()) return
+        launchAction {
+            bridge.writeFull(device, org.json.JSONObject().put("action", "pin").put("id", id).put("requestId", UUID.randomUUID().toString()).put("text", kind).put("on", on))
+            panel = null
+            notice = if (on) "置顶了" else "取消置顶了"
+        }
+    }
+
+    // 接待：(哪个接待, 内容)；常联系的人；按名字搜到的
+    var reception by mutableStateOf<Pair<String, RcData>?>(null)
+    var people by mutableStateOf<List<RcPerson>>(emptyList())
+    var found by mutableStateOf<Pair<String, List<RcPerson>>>("" to emptyList())
+
+    suspend fun loadReception(id: String) {
+        try { reception = id to parseReception(ask(org.json.JSONObject().put("action", "reception").put("id", id))) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { if (reception?.first != id) notice = e.message ?: "没取到接待的内容" }
+    }
+
+    suspend fun loadPeople(q: String) {
+        val l = try { bridge.ask(device, org.json.JSONObject().put("action", "people").put("text", q), 20_000).optJSONArray("list") }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { null }
+        val got = (0 until (l?.length() ?: 0)).mapNotNull { l?.optJSONObject(it) }.map { RcPerson(it.optString("name"), it.optString("avatar")) }
+        if (q.isEmpty()) { if (l != null) people = got } else found = q to got
+    }
+
+    private suspend fun receptionWrite(action: String, id: String, target: String, text: String, on: Boolean) =
+        bridge.ask(device, writeBody(action, id).put("target", target).put("text", text).put("on", on), 40_000).optString("text")
+
+    fun receptionAct(action: String, id: String, target: String = "", text: String = "", on: Boolean = true, clear: Boolean = false, done: () -> Unit = {}) {
+        if (working || !online) return
+        launchAction {
+            notice = receptionWrite(action, id, target, text, on)
+            if (clear) drafts[id] = ""
+            done()
+            loadReception(id)
+        }
+    }
+
+    fun receptionSend(id: String, to: List<String>, text: String, sent: (String) -> Unit) {
+        if (working || !online) return
+        launchAction {
+            for (n in to) { receptionWrite("reception_send", id, n, text, true); sent(n) }
+            notice = "已发给 " + to.joinToString("、")
+            drafts[id] = ""
+            loadReception(id)
+        }
+    }
+
+    // 回复里提到的文件（HTML 汇报、.md、日志）：向电脑要内容，在手机上看
+    var fileView by mutableStateOf<FileContent?>(null)
+    fun openFile(path: String) {
+        if (!online) return
+        val id = taskId
+        fileView = FileContent(path.substringAfterLast('/'), "", "", loading = true)
+        panel = Panel.FileView
+        viewModelScope.launch {
+            fileView = try {
+                val r = bridge.writeFull(device, org.json.JSONObject().put("action", "file").put("id", id).put("path", path))
+                FileContent(r.optString("name"), r.optString("kind"), r.optString("text"))
+            } catch (e: Exception) {
+                FileContent(path.substringAfterLast('/'), "error", e.message ?: "打不开")
+            }
+        }
+    }
+
+    /** 只读请求（git、交接状态、版本……）：电脑回什么就给什么 */
+    private suspend fun ask(body: org.json.JSONObject) = bridge.writeFull(device, body.put("id", body.optString("id", taskId)))
+    private fun writeBody(action: String, id: String) = org.json.JSONObject().put("action", action).put("id", id).put("requestId", UUID.randomUUID().toString())
+
+    // 这个任务的 git：分支、几处没提交的改动、几个没推的提交
+    var git by mutableStateOf<org.json.JSONObject?>(null)
+    fun loadGit(id: String) {
+        git = null
+        if (!online || id.isEmpty()) return
+        viewModelScope.launch { git = runCatching { ask(org.json.JSONObject().put("action", "git").put("id", id)) }.getOrNull()?.takeIf { it.optBoolean("repo") } }
+    }
+
+    // 远程交接（对齐 Mac）：交出去 / 收回来是让任务里的 agent 按 mini-handoff 去做；看日志、暂停是电脑直接跑脚本
+    /** 交给远程机器用哪个模型：任务自己的在那边能用就用；用不了返回原因，让用户换一个那边能用的 */
+    data class HandoffPick(val cli: String, val model: String, val label: String)
+    fun handoffChoices(host: HostInfo): List<HandoffPick> = host.models
+        .filter { it.works != false && it.cli in listOf("agy", "codex") }
+        .flatMap { m ->
+            val vs = m.variants.filter { it.id.isNotBlank() && it.works != false }
+            if (vs.isEmpty()) listOf(HandoffPick(m.cli, "", m.name)) else vs.map { HandoffPick(m.cli, it.id, "${m.name} · ${it.name.ifBlank { it.id }}") }
+        }
+    fun handoffFit(task: Task, host: HostInfo): Pair<HandoffPick?, String> {
+        val cli = task.cli.ifBlank { "claude" }
+        val tool = toolName(cli)
+        if (cli !in listOf("agy", "codex")) return null to "$tool 在那边接不了"
+        val m = host.models.find { it.cli == cli } ?: return null to "那边没装 $tool"
+        if (m.works == false) return null to "那边的 $tool 用不了${if (m.fail.isNotBlank()) "：${m.fail}" else ""}"
+        val v = if (task.model.isBlank()) null else m.variants.find { it.id == task.model || it.id.contains("-${task.model}-") }
+        if (task.model.isNotBlank() && m.variants.isNotEmpty() && (v == null || v.works == false)) return null to "那边的 $tool 没有 ${prettyModel(task.model)}"
+        return HandoffPick(cli, v?.id ?: task.model, v?.name ?: m.name) to ""
+    }
+    fun handoffTell(id: String, host: HostInfo, take: Boolean, wait: Boolean = false, pick: HandoffPick? = null) {
+        val env = "（运行 handoff.sh 时加环境变量 HANDOFF_MINI=${host.target}）"
+        val task = overview.tasks.find { it.id == id }
+        val flags = pick?.let { " -e ${it.cli}${if (it.model.isNotBlank()) " -m ${it.model}" else ""}" }.orEmpty()
+        val own = task?.let { taskSpecLabel(it, overview.models) }.orEmpty()
+        val text = if (!take) "用 mini-handoff 把这个任务交给 ${host.name}$env：按 SKILL 的模板写好 .handoff/HANDOFF.md，再 handoff.sh send$flags，最后告诉我提交号和那边开始了没有。"
+        else "用 mini-handoff 把 ${host.name} 上的活收回本机$env${if (wait) "，等它跑完当前这轮再收（take -w）" else ""}：按 SKILL 的「收回来」核实它做的改动，然后跟我汇报做了什么、有没有卡住、接下来本机做什么。本机接着用这个任务原来的模型${if (own.isNotBlank()) "（$own）" else ""}，不要换成那边用的。"
+        panel = null
+        submit("send", id, text)
+    }
+    fun handoffLog(id: String, host: HostInfo) {
+        fileView = FileContent("${host.name} 的交接日志", "", "", loading = true)
+        panel = Panel.FileView
+        viewModelScope.launch {
+            fileView = try {
+                FileContent("${host.name} 的交接日志", "text", ask(org.json.JSONObject().put("action", "handoff").put("id", id).put("host", host.id).put("text", "log")).optString("text").ifBlank { "还没有日志" })
+            } catch (e: Exception) { FileContent("${host.name} 的交接日志", "error", e.message ?: "看不了") }
+        }
+    }
+    fun handoffStop(id: String, host: HostInfo) {
+        if (working || !online) return
+        launchAction { bridge.writeFull(device, writeBody("handoff_stop", id).put("host", host.id)); panel = null; notice = "${host.name} 已暂停" }
+    }
+
+    // 项目：加一个（只写名字就在 ADE 工作区里建；写了电脑上的目录要是已有的）、改名
+    fun addProject(name: String, dir: String) {
+        if (working || !online) return
+        launchAction {
+            val r = bridge.writeFull(device, writeBody("add_project", "").put("name", name).put("text", dir))
+            panel = null; projectId = r.optString("id"); notice = "项目加好了"
+        }
+    }
+    fun renameProject(id: String, name: String) {
+        if (working || !online) return
+        launchAction { bridge.writeFull(device, writeBody("rename_project", id).put("text", name)); notice = "改好了" }
+    }
+
+    // Codex 免费重置：只有一次机会，界面上要再确认一次才发
+    var codexResets by mutableStateOf<org.json.JSONObject?>(null)
+    fun loadCodexResets() {
+        if (!online) return
+        viewModelScope.launch { codexResets = runCatching { ask(org.json.JSONObject().put("action", "codex_resets")) }.getOrNull() }
+    }
+    fun useCodexReset(creditId: String) {
+        if (working || !online) return
+        launchAction {
+            val out = bridge.writeFull(device, writeBody("codex_reset", taskId).put("text", creditId)).optString("text")
+            notice = when (out) { "reset" -> "Codex 周额度已重置"; "nothingToReset" -> "现在没用掉额度，不用重置（次数没扣）"; "noCredit" -> "这次重置已经没了"; "alreadyRedeemed" -> "这次重置之前已经用过了"; else -> "发出去了，看一下用量变了没有" }
+            codexResets = null; loadCodexResets()
+        }
+    }
+
+    // 各 CLI 的版本和升级（电脑上的）
+    var cliVersions by mutableStateOf<org.json.JSONObject?>(null)
+    fun loadCliVersions() {
+        if (!online) return
+        viewModelScope.launch { cliVersions = runCatching { ask(org.json.JSONObject().put("action", "cli_updates")) }.getOrNull() }
+    }
+    fun updateCli(cli: String) {
+        if (working || !online) return
+        launchAction { bridge.writeFull(device, writeBody("update_cli", taskId).put("text", cli)); notice = "电脑开始检查更新了" }
+        viewModelScope.launch { kotlinx.coroutines.delay(8000); loadCliVersions() }
+    }
+
+    // 使用说明：电脑上那一页
+    fun openGuide() {
+        fileView = FileContent("使用说明", "", "", loading = true)
+        panel = Panel.FileView
+        viewModelScope.launch {
+            fileView = try {
+                val r = ask(org.json.JSONObject().put("action", "guide"))
+                FileContent("使用说明", r.optString("kind"), r.optString("text"))
+            } catch (e: Exception) { FileContent("使用说明", "error", e.message ?: "打不开") }
+        }
+    }
+
+    fun interrupt(id: String) {
+        if (working || !online) return
+        val key = Triple("interrupt", id, System.currentTimeMillis().toString())
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            bridge.write(device, "interrupt", id, "", requestId)
+            if (keyAtStart != streamKey) return@launchAction
+            notice = text(R.string.interrupted)
+        }
+    }
+
+    fun setPerm(id: String, perm: String) {
+        if (working || !online) return
+        val key = Triple("perm", id, perm)
+        val requestId = requests.getOrPut(key) { UUID.randomUUID() }
+        val keyAtStart = streamKey
+        launchAction {
+            try {
+                bridge.write(device, "perm", id, perm, requestId)
+            } catch (e: Rejected) {
+                if (e.message?.contains("结果未知") != true) requests.remove(key)
+                throw e
+            }
+            if (keyAtStart != streamKey) return@launchAction
+            requests.remove(key)
+            panel = null
+            notice = text(R.string.perm_saved)
+        }
+    }
+
+    fun chooseMenu(targetId: String, optionKey: String, question: String) {
+        if (working || !online) return
+        menuPickedAt[targetId] = System.currentTimeMillis()
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val body = JSONObject()
+                .put("action", "choose_menu")
+                .put("id", targetId)
+                .put("requestId", requestId.toString())
+                .put("key", optionKey)
+                .put("question", question)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            notice = text(R.string.sent)
+        }
+    }
+
+    fun sendTermKey(targetId: String, keyName: String) {
+        if (working || !online) return
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val body = JSONObject()
+                .put("action", "term_key")
+                .put("id", targetId)
+                .put("requestId", requestId.toString())
+                .put("key", keyName)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            notice = text(R.string.sent)
+        }
+    }
+
+    fun toggleFeedExpanded(id: String) {
+        if (id in feedExpanded) feedExpanded.remove(id) else feedExpanded.add(id)
+    }
+
+    fun openModelPicker(mode: ModelPickerMode) {
+        modelPickerMode = mode
+        panel = Panel.ModelPicker
+    }
+
+    fun openCrossReview(task: Task) {
+        val saved = detail?.reviewSpec
+        val defaultCli = if (task.cli == "codex") "claude" else "codex"
+        val fallbackModel = overview.models.find { it.cli == defaultCli } ?: overview.models.firstOrNull()
+        reviewDraftSpec = saved ?: ModelSpec(
+            cli = fallbackModel?.cli ?: defaultCli,
+            model = fallbackModel?.defaultVariant.orEmpty(),
+            effort = fallbackModel?.defaultEffort?.ifBlank { "high" } ?: "high"
+        )
+        reviewFocus = ""
+        panel = Panel.CrossReview
+    }
+
+    fun setTaskModel(id: String, model: String, effort: String) {
+        if (working || !online) return
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val body = JSONObject()
+                .put("action", "set_task_model")
+                .put("id", id)
+                .put("requestId", requestId.toString())
+                .put("model", model)
+                .put("effort", effort)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            panel = null
+            notice = "已更新模型设置"
+        }
+    }
+
+    fun setKidSpec(id: String, spec: ModelSpec?) {
+        if (working || !online) return
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val specJson = spec?.let {
+                JSONObject().put("cli", it.cli)
+                    .apply {
+                        if (it.model.isNotBlank()) put("model", it.model)
+                        if (it.effort.isNotBlank()) put("effort", it.effort)
+                    }
+            } ?: JSONObject.NULL
+            val body = JSONObject()
+                .put("action", "set_kid_spec")
+                .put("id", id)
+                .put("requestId", requestId.toString())
+                .put("spec", specJson)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            panel = null
+            notice = if (spec == null) "子任务已改回跟随主 agent" else "已设置子任务模型"
+        }
+    }
+
+    fun setReviewSpec(id: String, spec: ModelSpec?) {
+        if (working || !online) return
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val specJson = spec?.let {
+                JSONObject().put("cli", it.cli)
+                    .apply {
+                        if (it.model.isNotBlank()) put("model", it.model)
+                        if (it.effort.isNotBlank()) put("effort", it.effort)
+                    }
+            } ?: JSONObject.NULL
+            val body = JSONObject()
+                .put("action", "set_review_spec")
+                .put("id", id)
+                .put("requestId", requestId.toString())
+                .put("spec", specJson)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            panel = null
+            notice = if (spec == null) "交叉评审已改回自动换模型" else "已设置交叉评审模型"
+        }
+    }
+
+    fun setReviewOff(id: String, off: Boolean) {
+        if (working || !online) return
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val body = JSONObject()
+                .put("action", "set_review_off")
+                .put("id", id)
+                .put("requestId", requestId.toString())
+                .put("off", off)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            notice = if (off) "已关闭自动交叉评审" else "已开启自动交叉评审"
+        }
+    }
+
+    fun startCrossReview(targetId: String, spec: ModelSpec?, focus: String) {
+        if (working || !online) return
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val specJson = spec?.let {
+                JSONObject().put("cli", it.cli)
+                    .apply {
+                        if (it.model.isNotBlank()) put("model", it.model)
+                        if (it.effort.isNotBlank()) put("effort", it.effort)
+                    }
+            } ?: JSONObject.NULL
+            val body = JSONObject()
+                .put("action", "cross_review")
+                .put("id", targetId)
+                .put("requestId", requestId.toString())
+                .put("spec", specJson)
+                .put("focus", focus)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            panel = null
+            notice = "交叉评审已派出，审完会交回主 agent"
+        }
+    }
+
+    fun setCompactAt(taskId: String, pct: Int?) {
+        if (working || !online) return
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val body = JSONObject()
+                .put("action", "set_compact_at")
+                .put("id", taskId)
+                .put("requestId", requestId.toString())
+                .put("pct", pct ?: JSONObject.NULL)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            notice = if (pct == null) "已改回各家默认自动压缩" else "已设为上下文 $pct% 自动压缩"
+        }
+    }
+
+    fun answerQuestion(targetId: String, tool: String, answers: JSONArray) {
+        if (working || !online) return
+        menuPickedAt[targetId] = System.currentTimeMillis()
+        val requestId = UUID.randomUUID()
+        val keyAtStart = streamKey
+        launchAction {
+            val body = JSONObject()
+                .put("action", "answer_question")
+                .put("id", targetId)
+                .put("requestId", requestId.toString())
+                .put("tool", tool)
+                .put("answers", answers)
+            bridge.writeJson(device, body)
+            if (keyAtStart != streamKey) return@launchAction
+            notice = text(R.string.sent)
+        }
+    }
+
+    // 网络结果未知时沿用请求 ID，收到明确结果后再允许同样的话作为新消息发出。
+    // 手机传到电脑上的图（每个任务一串，按「[图1]」「[图2]」的顺序）；发出去后清掉
+    val attachments = mutableStateMapOf<String, List<String>>()
+    var uploading by mutableStateOf(false)
+
+    /** 选了一张图：缩到最长边 2000、转成 JPEG 传给电脑，输入框里插一个「[图N]」；别的文件原样传，插「[文件N]」 */
+    /** 手机没有能用的语音识别：录音交给电脑转成字 */
+    suspend fun transcribe(id: String, audio: ByteArray): String = try {
+        bridge.ask(
+            device,
+            org.json.JSONObject().put("action", "transcribe").put("id", id)
+                .put("data", android.util.Base64.encodeToString(audio, android.util.Base64.NO_WRAP)),
+            60_000
+        ).optString("text")
+    } catch (e: Rejected) {
+        throw if (e.message == "不支持的操作") Rejected("电脑上的 ADE 要更新到新版，才能帮手机转文字") else e
+    }
+
+    /** 语音判断你说完了：哪个任务、什么时候开始倒计时（2.5 秒转完就发）；点倒计时就不发 */
+    var autoSend by mutableStateOf<Pair<String, Long>?>(null)
+    /** 这一圈转多久 */
+    var autoSendMs = 2000L
+    var autoSendCancel: (() -> Unit)? = null
+    /** 松手后在判断说完没有：输入框上面写一行，不用猜它在干嘛 */
+    var voiceHint by mutableStateOf("")
+
+    /** 一次说话结束：让电脑换一个干净的模型会话备着（同一个会话攒着前面的口述会变慢、被带偏） */
+    fun endVoiceSession() {
+        viewModelScope.launch { runCatching { bridge.ask(device, org.json.JSONObject().put("action", "voice_end").put("id", ""), 10_000) } }
+    }
+
+    /** 一段说完了：交给电脑上的快模型读（整理全文 / 是不是指令 / 说完了没有），读不了就是 null */
+    suspend fun readVoice(id: String, text: String, ctx: org.json.JSONObject): org.json.JSONObject? = runCatching {
+        bridge.ask(device, org.json.JSONObject().put("action", "voice_read").put("id", id).put("text", text).put("ctx", ctx), 30_000).optJSONObject("res")
+    }.getOrNull()
+
+    /** 按下麦克风：让电脑先把改错字的模型起好（第一句要等它起来） */
+    fun warmVoice(id: String) {
+        viewModelScope.launch { runCatching { bridge.ask(device, org.json.JSONObject().put("action", "voice_warm").put("id", id), 10_000) } }
+    }
+
+    /** 改一段：改好了回调（改不了就不回调） */
+    fun fixVoice(id: String, raw: String, done: (String) -> Unit) {
+        if (raw.trim().length < 2) return
+        viewModelScope.launch {
+            val fixed = runCatching {
+                val r = bridge.ask(device, org.json.JSONObject().put("action", "voice_polish").put("id", id).put("text", raw), 30_000)
+                if (r.isNull("text")) null else r.optString("text").trim().ifBlank { null }
+            }.getOrNull() ?: return@launch
+            if (fixed != raw.trim()) done(fixed)
+        }
+    }
+
+    /** 说的话放进输入框后，电脑再改一遍错字、补标点；改好时那段话还在输入框里就换掉（跟电脑上一样） */
+    fun polishVoice(id: String, raw: String) {
+        if (raw.trim().length < 4) return
+        viewModelScope.launch {
+            val fixed = runCatching {
+                val r = bridge.ask(device, org.json.JSONObject().put("action", "voice_polish").put("id", id).put("text", raw), 40_000)
+                if (r.isNull("text")) null else r.optString("text").trim().ifBlank { null }
+            }.getOrNull() ?: return@launch
+            val cur = drafts[id].orEmpty()
+            if (fixed != raw && cur.contains(raw)) drafts[id] = cur.replace(raw, fixed)
+        }
+    }
+
+    fun attachImage(id: String, uri: android.net.Uri) = attachMedia(id, uri)
+    /** 相册里选的：图照旧压一下再传；视频原样分段传 */
+    fun attachMedia(id: String, uri: android.net.Uri, put: ((String, String) -> Unit)? = null) {
+        val type = getApplication<Application>().contentResolver.getType(uri).orEmpty()
+        if (type.startsWith("video/")) attachBig(id, uri, "视频", put) else attach(id, uri, image = true, put)
+    }
+    fun attachFile(id: String, uri: android.net.Uri) {
+        val type = getApplication<Application>().contentResolver.getType(uri).orEmpty()
+        when {
+            type.startsWith("image/") -> attach(id, uri, image = true)
+            type.startsWith("video/") -> attachBig(id, uri, "视频")
+            sizeOf(uri) > 6L shl 20 -> attachBig(id, uri, "文件")
+            else -> attach(id, uri, image = false)
+        }
+    }
+    private fun sizeOf(uri: android.net.Uri): Long =
+        getApplication<Application>().contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L } ?: -1L
+
+    /** 大文件（视频）：每 3MB 一段发给电脑，电脑收齐了拼起来；输入框里放「[视频1]」 */
+    private fun attachBig(id: String, uri: android.net.Uri, kind: String, put: ((String, String) -> Unit)? = null) {
+        if (!online || uploading || id.isEmpty()) return
+        uploading = true
+        viewModelScope.launch {
+            try {
+                val cr = getApplication<Application>().contentResolver
+                var name = if (kind == "视频") "手机的视频.mp4" else "手机文件"
+                cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name }
+                val size = sizeOf(uri)
+                if (size > 300L shl 20) throw java.io.IOException("太大了（超过 300MB），请用电脑上传")
+                val part = 3 shl 20
+                val total = if (size > 0) ((size + part - 1) / part).toInt().coerceAtLeast(1) else -1
+                val up = UUID.randomUUID().toString()
+                var path = ""
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    cr.openInputStream(uri)?.use { input ->
+                        val buf = ByteArray(part)
+                        var index = 0
+                        // 读满一段再发；长度不知道的，按读到最后一段才定总段数
+                        var next = readFull(input, buf)
+                        while (next > 0) {
+                            val chunk = buf.copyOf(next)
+                            val peek = ByteArray(part)
+                            val after = readFull(input, peek)
+                            val n = if (total > 0) total else if (after > 0) index + 2 else index + 1
+                            notice = "在传$kind ${index + 1}/${if (total > 0) total else "…"}"
+                            val r = bridge.writeFull(device, org.json.JSONObject().put("action", "upload_part").put("id", id).put("requestId", UUID.randomUUID().toString())
+                                .put("upload", up).put("index", index).put("total", if (after > 0) maxOf(n, index + 2) else index + 1).put("name", name)
+                                .put("data", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP)))
+                            if (after <= 0) path = r.optString("path")
+                            System.arraycopy(peek, 0, buf, 0, after.coerceAtLeast(0))
+                            next = after
+                            index++
+                        }
+                    } ?: throw java.io.IOException("读不出这个文件")
+                }
+                if (path.isEmpty()) throw java.io.IOException("$kind 没传完，再试一次")
+                if (put != null) { put(kind, path); notice = "${kind}传到电脑了"; return@launch }
+                val list = attachments[id].orEmpty() + "$kind:$path"
+                attachments[id] = list
+                val tag = "[$kind${list.count { it.startsWith("$kind:") }}]"
+                val cur = drafts[id].orEmpty()
+                drafts[id] = if (cur.isBlank()) tag else "$cur $tag"
+                notice = "${kind}传到电脑了"
+            } catch (e: Exception) {
+                error = e.message ?: "${kind}没传上"
+            } finally {
+                uploading = false
+            }
+        }
+    }
+    private fun readFull(input: java.io.InputStream, buf: ByteArray): Int {
+        var got = 0
+        while (got < buf.size) {
+            val r = input.read(buf, got, buf.size - got)
+            if (r < 0) break
+            got += r
+        }
+        return got
+    }
+    private fun attach(id: String, uri: android.net.Uri, image: Boolean, /** 不放进大输入框，交给调用的地方（卡片里的回答框） */ put: ((String, String) -> Unit)? = null) {
+        if (!online || uploading || id.isEmpty()) return
+        uploading = true
+        viewModelScope.launch {
+            try {
+                val (name, data) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { if (image) encodeImage(uri) else encodeFile(uri) }
+                val r = bridge.writeFull(
+                    device,
+                    org.json.JSONObject().put("action", "upload").put("id", id).put("requestId", UUID.randomUUID().toString()).put("name", name).put("data", data)
+                )
+                val kind = if (image) "图" else "文件"
+                if (put != null) { put(kind, r.getString("path")); notice = "${if (image) "图片" else "文件"}传到电脑了"; return@launch }
+                val list = attachments[id].orEmpty() + "$kind:${r.getString("path")}"
+                attachments[id] = list
+                val tag = "[$kind${list.count { it.startsWith("$kind:") }}]"
+                val cur = drafts[id].orEmpty()
+                drafts[id] = if (cur.isBlank()) tag else "$cur $tag"
+                notice = if (image) "图片传到电脑了" else "文件传到电脑了"
+            } catch (e: Exception) {
+                error = e.message ?: "图片没传上"
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
+    // 别的文件：原样传（8MB 以内），名字用文件本来的名字
+    private fun encodeFile(uri: android.net.Uri): Pair<String, String> {
+        val cr = getApplication<Application>().contentResolver
+        var name = "手机文件"
+        cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name }
+        val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("读不出这个文件")
+        if (bytes.size > 8 shl 20) throw java.io.IOException("文件太大（超过 8MB），请用电脑上传")
+        return name to android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    }
+
+    private fun encodeImage(uri: android.net.Uri): Pair<String, String> {
+        val cr = getApplication<Application>().contentResolver
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 4000) sample *= 2
+        val bmp = cr.openInputStream(uri).use {
+            android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: throw java.io.IOException("读不出这张图")
+        val scale = minOf(1f, 2000f / maxOf(bmp.width, bmp.height))
+        val out = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+        val buf = java.io.ByteArrayOutputStream()
+        out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, buf)
+        val name = "手机图片-" + java.text.SimpleDateFormat("MMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".jpg"
+        return name to android.util.Base64.encodeToString(buf.toByteArray(), android.util.Base64.NO_WRAP)
+    }
+
+    fun submit(action: String, id: String, typed: String) {
+        if (working || !online) return
+        // 输入框里的「[图1]」换成带路径的，agent 才找得到图
+        val text = if (action == "send") expandAll(typed, attachments[id].orEmpty()) else typed
+        val directTarget = if (action == "send" && selected?.parent.isNullOrEmpty()) activeSendTarget(id) else null
+        val targetId = directTarget?.id ?: id
+        val isDirect = directTarget != null
+        if (action == "send" && !isDirect && conflict) {
+            error = text(R.string.draft_conflict)
+            return
+        }
+        val at = if (isDirect) 0L else (detail?.lastAt ?: 0L)
+        val cli = if (action == "create") newCli else ""
+        val key = Triple(action, targetId, text)
+        val requestId = requests.getOrPut(key) { UUID.randomUUID() }
+        val keyAtStart = streamKey
+        if (action == "send") { sendingTask = id; outbox = id to text.trim() }
+        launchAction {
+            val result = try {
+                bridge.write(device, action, targetId, text, requestId, at, cli, direct = isDirect, mentions = mentions.filterKeys { text.contains("@「$it」") })
+            } catch (e: Rejected) {
+                if (e.message?.contains("结果未知") != true) requests.remove(key)
+                throw e
+            }
+            if (keyAtStart != streamKey) return@launchAction
+            requests.remove(key)
+            when (action) {
+                "send" -> {
+                    if (drafts[id] == typed) {
+                        drafts.remove(id)
+                        draftAt.remove(id)
+                    }
+                    attachments.remove(id)
+                    notice = if (isDirect) {
+                        getApplication<Application>().getString(R.string.sent_to_role, directTarget.role.ifBlank { directTarget.model })
+                    } else {
+                        text(R.string.sent)
+                    }
+                }
+                "create" -> {
+                    newPrompt = ""
+                    tag = ""
+                    taskId = result
+                    detail = null
+                    panel = null
+                    settings = false
+                    lastTask[id] = result
+                    notice = text(R.string.started)
+                }
+                "tags" -> {
+                    panel = null
+                    tag = ""
+                    notice = text(R.string.tags_saved)
+                }
+            }
+        }
+    }
+}

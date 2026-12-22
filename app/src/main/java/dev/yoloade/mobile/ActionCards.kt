@@ -1,0 +1,793 @@
+package dev.yoloade.mobile
+
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+
+@Composable
+internal fun AttentionBanner(
+    task: Task,
+    items: List<Task>,
+    cardedTargetId: String?,
+    hasTodoCard: Boolean,
+    onJumpToRole: (String) -> Unit,
+    /** 你已经回了（正在发 / 最后一条是你的话）：「要你定」那句不再提，对齐 Mac */
+    answered: Boolean = false,
+    /** 刚在卡片上点了确认的任务：后台状态要过几秒才更新，这几秒里别再喊同一个确认（对齐 Mac） */
+    justPicked: Set<String> = emptySet()
+) {
+    val visible = items.filter { x ->
+        val coveredByMenu = (x.id == cardedTargetId || x.id in justPicked) &&
+            (x.attention.contains("确认") || x.attention.contains("待回复") || x.attention.contains("问你"))
+        // 下面已经有「要你做的」卡：这个任务自己的那条不再重复（它说的就是卡里的事）
+        val coveredByTodo = hasTodoCard && x.id == task.id
+        val decide = x.attention.contains("要你定") || x.attention.contains("decision")
+        // 「要你定 N 件」说的是这个任务自己的上一条话：在它的页面上不提（下面马上就是「要你做的」卡，对齐 Mac）
+        val coveredByAnswer = decide && (x.status == "busy" || x.id == task.id)
+        !coveredByMenu && !coveredByTodo && !coveredByAnswer
+    }
+    if (visible.isEmpty()) return
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF332413))
+            .border(1.dp, AdeAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("要你处理", color = AdeAmber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        visible.forEach { x ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val prefix = if (x.id == task.id) "" else "「${x.role.ifBlank { "子任务" }}」"
+                Text(
+                    "$prefix${x.attention}",
+                    color = Color(0xFFFFDFAA),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (x.id != task.id) {
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = { onJumpToRole(x.id) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("查看", color = AdeAmber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LiveActivityBar(
+    task: Task,
+    detail: Detail?,
+    children: List<Task>,
+    expanded: Boolean,
+    working: Boolean,
+    onToggleExpand: () -> Unit,
+    onInterrupt: () -> Unit
+) {
+    val live = detail?.live
+    val busy = task.status == "busy"
+    val jobs = task.jobCmds
+    if (!task.terminal && !busy && jobs.isEmpty() && live == null) return
+
+    var nowMs by remember(task.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(task.id, busy, live?.started) {
+        if (busy) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1000)
+            }
+        } else {
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    val ended = when {
+        live != null && live.ended > 0L -> live.ended
+        !busy && live != null && live.started > 0L && task.lastAt >= live.started -> task.lastAt
+        else -> 0L
+    }
+    val busyKids = if (busy) emptyList() else children.filter { it.status == "busy" }.map { it.role.ifBlank { it.title.substringBefore("：") } }.distinct()
+    val waitFor = if (busyKids.isNotEmpty()) {
+        "在等 ${busyKids.take(3).joinToString("、")}${if (busyKids.size > 3) " 等 ${busyKids.size} 个" else ""} 交回"
+    } else ""
+
+    val hasProblem = !live?.problem.isNullOrBlank()
+    val headColor = when {
+        hasProblem -> AdeRed
+        busy -> AdeBlue
+        waitFor.isNotEmpty() -> AdeBlue
+        task.attention.isNotBlank() -> AdeAmber
+        else -> AdeGreen
+    }
+    val headText = when {
+        hasProblem -> if (live?.problemKind == "stall") live.problem else "出错了：${live?.problem}"
+        busy -> live?.status?.ifBlank { detail?.activity?.doing?.ifBlank { "在想…" } } ?: detail?.activity?.doing?.ifBlank { "在想…" } ?: "在想…"
+        live != null && live.started > 0L && ended > 0L -> when {
+            waitFor.isNotEmpty() -> waitFor
+            task.attention.isNotBlank() -> "这一轮停了，有事等你处理"
+            live.interrupted -> "打断了，在等你说话"
+            else -> "这一轮做完了"
+        }
+        jobs.isNotEmpty() -> "这一轮说完了，后台命令还在跑"
+        waitFor.isNotEmpty() -> waitFor
+        task.attention.isNotBlank() -> "有事等你处理"
+        else -> "在等你说话"
+    }
+    val elapsedText = when {
+        busy && live != null && live.started > 0L -> "已经跑了 ${formatDuration(maxOf(0L, (nowMs - live.started) / 1000L))}"
+        !busy && live != null && live.started > 0L && ended > live.started -> "用了 ${formatDuration((ended - live.started) / 1000L)}"
+        else -> ""
+    }
+
+    val allSteps = live?.steps.orEmpty()
+    val stepCount = live?.count ?: allSteps.size
+    // 做完了（不在干活、也没后台命令）：只留一行「这一轮做完了 · 用了多久 · N 步 ↓」，点了才展开（跟电脑上一样）
+    val done = !busy && jobs.isEmpty()
+    val canExpand = if (done) allSteps.isNotEmpty() else allSteps.size > 2
+    val visibleSteps = when {
+        expanded && canExpand -> allSteps
+        done -> emptyList()
+        jobs.isNotEmpty() -> allSteps.takeLast(1)
+        else -> allSteps.takeLast(2)
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF11192B))
+            .border(1.dp, if (hasProblem) AdeRed.copy(alpha = 0.55f) else Color(0xFF253450), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        // Header row（对齐 Mac feedbox dhead）
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(8.dp).background(headColor, CircleShape))
+            Text(
+                headText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = headColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            if (elapsedText.isNotEmpty()) {
+                Text(elapsedText, fontSize = 11.5.sp, color = AdeDim, maxLines = 1)
+            }
+            if (stepCount > 0) {
+                Surface(
+                    color = if (expanded) AdeSubtle else Color.Transparent,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = if (canExpand) Modifier.clickable(onClick = onToggleExpand) else Modifier
+                ) {
+                    Text(
+                        if (canExpand) "$stepCount 步 ${if (expanded) "↑" else "↓"}" else "$stepCount 步",
+                        fontSize = 11.5.sp,
+                        color = if (canExpand) AdeBlue else AdeDim,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (busy) {
+                Surface(
+                    color = Color(0xFF1C2740),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, AdeBorder),
+                    modifier = Modifier.clickable(enabled = !working, onClick = onInterrupt)
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(Modifier.size(7.dp).background(AdeDim, RoundedCornerShape(1.5.dp)))
+                        Text("打断", fontSize = 11.5.sp, color = AdeText)
+                    }
+                }
+            }
+        }
+
+        // Steps list（收起显示最近 2 步，展开显示最近 8 步并支持滚动）
+        if (visibleSteps.isNotEmpty()) {
+            val stepsMod = if (expanded) Modifier.fillMaxWidth().heightIn(max = 190.dp).verticalScroll(rememberScrollState()) else Modifier.fillMaxWidth()
+            Column(stepsMod, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (expanded && stepCount > allSteps.size) {
+                    Text("更早还有 ${stepCount - allSteps.size} 步", fontSize = 11.sp, color = AdeDim.copy(alpha = 0.7f))
+                }
+                visibleSteps.forEachIndexed { idx, step ->
+                    val realIdx = allSteps.size - visibleSteps.size + idx
+                    val nextAt = allSteps.getOrNull(realIdx + 1)?.at ?: if (ended > 0L) ended else nowMs
+                    val secs = maxOf(0L, (nextAt - step.at) / 1000L)
+                    // 在干活时只有最后一步是「正在做」（蓝点在跳），前面的都做完了、变淡（跟电脑上一样，不然看着像好几步一起在跑）
+                    val cur = busy && realIdx == allSteps.lastIndex
+                    val pulse = if (cur) androidx.compose.animation.core.rememberInfiniteTransition(label = "step").animateFloat(
+                        initialValue = 1f, targetValue = 0.3f,
+                        animationSpec = androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(600), androidx.compose.animation.core.RepeatMode.Reverse),
+                        label = "dot"
+                    ).value else 1f
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("•", color = if (cur) AdeBlue.copy(alpha = pulse) else AdeDim.copy(alpha = 0.45f), fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp))
+                        Text(
+                            step.text,
+                            fontSize = 12.sp,
+                            color = if (cur) AdeText else AdeDim.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatDuration(secs),
+                            fontSize = 11.sp,
+                            color = if (secs >= 120L) AdeAmber else AdeDim.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 后台命令行（对齐 Mac jobRow）
+        if (jobs.isNotEmpty()) {
+            val first = jobs.first()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "后台在跑${if (jobs.size > 1) " ${jobs.size} 条" else ""}：",
+                    fontSize = 11.5.sp,
+                    color = AdeGreen,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    first.cmd,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    color = AdeDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(formatDuration(first.secs), fontSize = 11.sp, color = AdeDim)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TermMenuCard(
+    menu: TermMenuPrompt,
+    working: Boolean,
+    onChoose: (String) -> Unit,
+    onTermKey: (String) -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF172036))
+            .border(1.dp, AdeAmber.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val header = if (menu.fromRole.isNotBlank()) "「${menu.fromRole}」在问：${menu.title.ifBlank { "要你选一下" }}"
+        else "在问：${menu.title.ifBlank { "要你选一下" }}"
+        Text(header, color = AdeAmber, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        if (menu.detail.isNotEmpty()) {
+            Text(
+                menu.detail.joinToString("\n"),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = AdeDim,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(AdeCodeBg)
+                    .padding(8.dp)
+            )
+        }
+        if (menu.options.isEmpty() && menu.screen.isNotBlank()) {
+            Text(
+                menu.screen,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = AdeDim,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 120.dp)
+                    .verticalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(AdeCodeBg)
+                    .padding(8.dp)
+            )
+        }
+        if (menu.options.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                menu.options.forEach { opt ->
+                    OutlinedButton(
+                        onClick = { onChoose(opt.key) },
+                        enabled = !working,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AdeBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(opt.shownLabel, color = AdeText, fontSize = 13.5.sp, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { onTermKey("enter") },
+                    enabled = !working,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) { Text("确认（回车）", fontSize = 13.sp) }
+                OutlinedButton(
+                    onClick = { onTermKey("esc") },
+                    enabled = !working,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) { Text("取消（Esc）", fontSize = 13.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AskingCard(
+    asking: AskingPrompt,
+    working: Boolean,
+    onAttach: AttachTo,
+    onSubmit: (JSONArray) -> Unit
+) {
+    val singlePick = remember(asking.tool) { mutableStateMapOf<Int, Int>() }
+    val multiPick = remember(asking.tool) { mutableStateMapOf<Int, Set<Int>>() }
+    val freeText = remember(asking.tool) { mutableStateMapOf<Int, String>() }
+    val atts = remember(asking.tool) { mutableStateListOf<String>() }
+
+    val multiMode = asking.questions.size > 1 || asking.questions.any { it.multi || it.options.isEmpty() }
+
+    fun isAnswered(qi: Int): Boolean {
+        val q = asking.questions[qi]
+        return when {
+            freeText[qi]?.isNotBlank() == true -> true
+            q.multi -> multiPick[qi]?.isNotEmpty() == true
+            else -> singlePick[qi] != null
+        }
+    }
+
+    fun buildAnswersJson(): JSONArray = JSONArray().apply {
+        asking.questions.forEachIndexed { qi, q ->
+            val obj = JSONObject()
+            val text = freeText[qi]?.trim().orEmpty()
+            when {
+                text.isNotEmpty() -> {
+                    obj.put("pick", JSONObject.NULL)
+                    obj.put("picks", JSONArray())
+                    obj.put("text", expandAll(text, atts, keepMissing = false))
+                }
+                q.multi -> {
+                    obj.put("pick", JSONObject.NULL)
+                    obj.put("picks", JSONArray(multiPick[qi].orEmpty().sorted()))
+                    obj.put("text", JSONObject.NULL)
+                }
+                else -> {
+                    obj.put("pick", singlePick[qi] ?: JSONObject.NULL)
+                    obj.put("picks", JSONArray())
+                    obj.put("text", JSONObject.NULL)
+                }
+            }
+            put(obj)
+        }
+    }
+
+    val doneCount = asking.questions.indices.count { isAnswered(it) }
+    val header = if (asking.fromRole.isNotBlank()) {
+        "「${asking.fromRole}」在问你${if (multiMode) " ${asking.questions.size} 个问题" else ""}"
+    } else {
+        "在问你${if (multiMode) " ${asking.questions.size} 个问题" else ""}"
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .heightIn(max = 320.dp)
+            .verticalScroll(rememberScrollState())
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF172036))
+            .border(1.dp, AdeBlue.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(header, color = AdeBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        asking.questions.forEachIndexed { qi, q ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    if (multiMode) "${qi + 1}. ${q.question}" else q.question,
+                    color = AdeText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 20.sp
+                )
+                if (q.options.isEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = freeText[qi].orEmpty(),
+                            onValueChange = { freeText[qi] = it },
+                            placeholder = { Text("在这里写", fontSize = 13.sp) },
+                            trailingIcon = { PickImage(onAttach) { k, p -> freeText[qi] = addTag(atts, k, p, freeText[qi].orEmpty()) } },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = { freeText[qi] = "不用" },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) { Text("不用", fontSize = 12.sp) }
+                    }
+                } else {
+                    q.options.forEachIndexed { oi, opt ->
+                        val selected = if (q.multi) oi in multiPick[qi].orEmpty() else singlePick[qi] == oi
+                        Surface(
+                            color = if (selected) Color(0xFF243A68) else AdeCard,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, if (selected) AdeBlue else AdeBorder),
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = !working) {
+                                freeText.remove(qi)
+                                if (q.multi) {
+                                    val cur = multiPick[qi].orEmpty().toMutableSet()
+                                    if (oi in cur) cur.remove(oi) else cur.add(oi)
+                                    multiPick[qi] = cur
+                                } else {
+                                    singlePick[qi] = oi
+                                    if (!multiMode) {
+                                        onSubmit(buildAnswersJson())
+                                    }
+                                }
+                            }
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text(opt.label, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                if (opt.description.isNotBlank()) {
+                                    Text(opt.description, color = AdeDim, fontSize = 12.sp, lineHeight = 17.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (multiMode) "已选 $doneCount / ${asking.questions.size}" else "点一个就发出去",
+                color = AdeDim,
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (multiMode) {
+                Button(
+                    onClick = { onSubmit(buildAnswersJson()) },
+                    enabled = !working && doneCount == asking.questions.size,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) { Text("提交", fontSize = 13.sp) }
+            }
+        }
+    }
+}
+
+/** 从相册选一张图 / 一段视频放进卡片的回答框：传到电脑，框里多一个「[图1]」 */
+typealias AttachTo = (uri: android.net.Uri, put: (kind: String, path: String) -> Unit) -> Unit
+
+/** 往这个框里加一张：编号接着这张卡片已有的往下排 */
+private fun addTag(atts: MutableList<String>, kind: String, path: String, text: String): String {
+    atts.add("$kind:$path")
+    val tag = "[$kind${atts.count { it.startsWith("$kind:") }}]"
+    return if (text.isBlank()) tag else "$text $tag"
+}
+
+@Composable
+private fun PickImage(attach: AttachTo, onPut: (String, String) -> Unit) {
+    val put = rememberUpdatedState(onPut)
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) attach(uri) { k, p -> put.value(k, p) } }
+    IconButton(onClick = { pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }) {
+        Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_image), "加图片", tint = AdeDim, modifier = Modifier.size(20.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TodoCard(
+    model: TodoCardModel,
+    messages: List<Line>,
+    working: Boolean,
+    onSend: (String) -> Unit,
+    onAttach: AttachTo,
+    onHide: (String) -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .heightIn(max = 310.dp)
+            .verticalScroll(rememberScrollState())
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF172136))
+            .border(1.dp, AdeAmber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        when (model) {
+            is TodoCardModel.Choices -> {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("要你选", color = AdeAmber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(8.dp))
+                    Text("点一个就发出去，也可以直接在下面写", color = AdeDim, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { onHide(model.key) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, "收起", tint = AdeDim, modifier = Modifier.size(16.dp))
+                    }
+                }
+                model.options.forEach { opt ->
+                    Surface(
+                        color = AdeCard,
+                        shape = RoundedCornerShape(11.dp),
+                        border = BorderStroke(1.dp, if (opt.recommended) AdeBlue.copy(alpha = 0.7f) else AdeBorder),
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !working) {
+                            onSend("选 ${opt.letter}：${opt.title}")
+                        }
+                    ) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.Top) {
+                            Box(
+                                Modifier.size(24.dp).background(AdeSubtle, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(opt.letter, color = AdeBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(opt.title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    if (opt.recommended) {
+                                        Text(
+                                            "推荐",
+                                            color = AdeBg,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.background(AdeBlue, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                if (opt.desc.isNotBlank()) {
+                                    Text(opt.desc, color = AdeDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            is TodoCardModel.Form -> {
+                val picks = remember(model.key) { mutableStateMapOf<String, String>() }
+                val notes = remember(model.key) { mutableStateMapOf<String, String>() }
+                val atts = remember(model.key) { mutableStateListOf<String>() }
+                val expanded = remember(model.key) { mutableStateListOf<Int>() }
+
+                // 检测是否只有一组纯按钮且没有输入框（点了直接发，与 Mac 对齐）
+                val controlGroups = remember(model.items, expanded.toList()) {
+                    var btnGroups = 0
+                    var hasInputs = false
+                    model.items.forEachIndexed { i, it ->
+                        val tag = tagOf(it.text)
+                        val choice = tag == "单选" || tag == "choice"
+                        val qs = if (choice) emptyList() else it.subs.filter { q -> replyOpts(q) != null }
+                        val prev = if (qs.isEmpty()) earlierQs(it.text, messages) else null
+                        val o = optsOf(it)
+                        when {
+                            prev != null -> {
+                                if (i in expanded) {
+                                    prev.items.forEach { p ->
+                                        if (optsOf(p) != null) btnGroups++ else hasInputs = true
+                                    }
+                                } else {
+                                    btnGroups += 2
+                                }
+                            }
+                            qs.isNotEmpty() -> {
+                                qs.forEach { q -> if (optsOf(q) != null) btnGroups++ else hasInputs = true }
+                            }
+                            o == null && isNotice(it.text) -> Unit
+                            o != null -> btnGroups++
+                            else -> hasInputs = true
+                        }
+                    }
+                    btnGroups == 1 && !hasInputs
+                }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("要你做的", color = AdeAmber, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { onHide(model.key) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, "收起", tint = AdeDim, modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                @Composable
+                fun OptionControls(controlKey: String, opts: List<TodoOption>?, itemText: String) {
+                    val selectedVal = picks[controlKey]
+                    if (opts != null) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            opts.forEach { opt ->
+                                val on = selectedVal == opt.value
+                                Surface(
+                                    color = if (on) AdeBlue else AdeSubtle,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, if (on) AdeBlue else AdeBorder),
+                                    modifier = Modifier.clickable(enabled = !working) {
+                                        if (on) {
+                                            picks.remove(controlKey)
+                                        } else {
+                                            picks[controlKey] = opt.value
+                                            if (controlGroups && !needNote(opt.value)) {
+                                                val reply = buildTodoReply(model.items, picks, notes, messages)
+                                                if (reply.isNotBlank()) onSend(expandAll(reply, atts, keepMissing = false))
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        if (isFill(opt.value) && !opt.label.endsWith("…")) opt.label + "…" else opt.label,
+                                        color = if (on) AdeBg else AdeText,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (opts == null || needNote(selectedVal)) {
+                        OutlinedTextField(
+                            value = notes[controlKey].orEmpty(),
+                            onValueChange = { notes[controlKey] = it },
+                            placeholder = { Text(notePlaceholder(itemText, selectedVal), fontSize = 12.5.sp, color = AdeDim) },
+                            trailingIcon = { PickImage(onAttach) { k, p -> notes[controlKey] = addTag(atts, k, p, notes[controlKey].orEmpty()) } },
+                            maxLines = 6,
+                            shape = RoundedCornerShape(10.dp),
+                            textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, color = AdeText),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                        )
+                    }
+                }
+
+                model.items.forEachIndexed { i, it ->
+                    val tag = tagOf(it.text)
+                    val choice = tag == "单选" || tag == "choice"
+                    val qs = if (choice) emptyList() else it.subs.filter { q -> replyOpts(q) != null }
+                    val prev = if (qs.isEmpty()) earlierQs(it.text, messages) else null
+                    val isExpanded = prev != null && i in expanded
+                    val opts = optsOf(it)
+
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AdeCard)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Box(
+                                Modifier.padding(top = 2.dp).size(20.dp).background(AdeSubtle, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(it.number.toString(), color = AdeAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                buildInlineMarkdown(untag(it.text)),
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp,
+                                color = AdeText,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        when {
+                            prev != null && !isExpanded -> {
+                                OutlinedButton(
+                                    onClick = { expanded.add(i) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("展开这 ${prev.items.size} 个问题", fontSize = 12.sp) }
+                            }
+                            prev != null && isExpanded -> {
+                                prev.items.forEachIndexed { j, sub ->
+                                    Column(Modifier.padding(start = 16.dp, top = 6.dp)) {
+                                        Text("${sub.number}. ${sub.text}", fontSize = 13.sp, color = AdeText)
+                                        OptionControls("$i:$j", optsOf(sub), sub.text)
+                                    }
+                                }
+                            }
+                            qs.isNotEmpty() -> {
+                                it.subs.forEachIndexed { j, q ->
+                                    Column(Modifier.padding(start = 16.dp, top = 4.dp)) {
+                                        Text(q, fontSize = 13.sp, color = AdeDim)
+                                        if (replyOpts(q) != null) {
+                                            OptionControls("$i-$j", optsOf(q), q)
+                                        }
+                                    }
+                                }
+                            }
+                            opts == null && isNotice(it.text) -> Unit
+                            else -> OptionControls("$i", opts, it.text)
+                        }
+                    }
+                }
+
+                val selectedCount = (picks.filter { (k, v) -> !needNote(v) || !notes[k].isNullOrBlank() }.keys + notes.filterValues { it.isNotBlank() }.keys).distinct().size
+                if (!controlGroups) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (selectedCount > 0) "选了 $selectedCount 项" else "点选后发送，也可以直接在下面写",
+                            color = AdeDim,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val reply = buildTodoReply(model.items, picks, notes, messages)
+                                if (reply.isNotBlank()) onSend(expandAll(reply, atts, keepMissing = false))
+                            },
+                            enabled = !working && selectedCount > 0,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) { Text("发送", fontSize = 13.sp) }
+                    }
+                }
+            }
+        }
+    }
+}

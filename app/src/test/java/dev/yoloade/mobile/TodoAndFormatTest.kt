@@ -1,0 +1,177 @@
+package dev.yoloade.mobile
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class TodoAndFormatTest {
+    private val mainTask = Task(
+        id = "12345678abcd",
+        project = "p1",
+        parent = "",
+        role = "",
+        title = "测试任务",
+        status = "idle",
+        attention = "",
+        tags = emptyList(),
+        model = "claude",
+        lastAt = 1000L,
+        jobs = 0
+    )
+
+    @Test fun extractsTodoFormWithQuotedRepliesAndComposesReplyLikeMac() {
+        val reply = """
+            已经整理好方案。
+
+            **要你做的**
+            1. 是否直接发版？回「1A」直接发，回「1B」先灰度
+            2. 需要同时通知飞书群吗？
+        """.trimIndent()
+        val msgs = listOf(Line("assistant", reply, 1000L))
+        val card = extractTodoCard(mainTask, msgs, emptyList(), sending = false) as TodoCardModel.Form
+        assertEquals(2, card.items.size)
+        assertEquals(listOf("1A", "1B"), optsOf(card.items[0])?.map { it.value })
+        assertEquals(listOf("需要", "不需要", TODO_OTHER), optsOf(card.items[1])?.map { it.value })
+
+        // 单选且是显式回「1A」：原样发「1A」
+        assertEquals("1A", buildTodoReply(card.items, mapOf("0" to "1A"), emptyMap(), msgs))
+        // 多选组合：与 Mac 格式一致
+        assertEquals(
+            "1A；第 2 条：需要",
+            buildTodoReply(card.items, mapOf("0" to "1A", "1" to "需要"), emptyMap(), msgs)
+        )
+        // 折叠末尾「要你做的」章节
+        assertEquals("已经整理好方案。", stripTodoSection(reply))
+    }
+
+    @Test fun extractsChoicesCardAndIgnoresPureNotices() {
+        val choiceMsg = """
+            方案对比如下：
+            **A. 原地升级（推荐）**：改动最小
+            **B. 重写模块**：周期更长
+
+            你选哪个方案？
+        """.trimIndent()
+        val card = extractTodoCard(mainTask, listOf(Line("assistant", choiceMsg, 2000L)), emptyList(), false)
+        assertTrue(card is TodoCardModel.Choices)
+        val choices = (card as TodoCardModel.Choices).options
+        assertEquals(2, choices.size)
+        assertTrue(choices[0].recommended)
+        assertEquals("原地升级", choices[0].title)
+
+        val noticeOnly = "完成了。\n**要你做的**\n1. 期间无需操作，等构建结束即可。"
+        assertNull(extractTodoCard(mainTask, listOf(Line("assistant", noticeOnly, 3000L)), emptyList(), false))
+    }
+
+    @Test fun groupsMessagesAndParsesMarkdownBlocksCleanly() {
+        val raw = listOf(
+            Line("user", "[ADE · Updated instructions]\n忽略\n---\n帮我看看卡片问题", 100L),
+            Line("user", "[ADE · 进展] ab12cd34「研发」 交回了：改好了", 150L),
+            Line("assistant", "### 结论\n\n已完成：", 200L),
+            Line("assistant", "- 项目层状态\n- 排序逻辑\n\n```kotlin\nval x = 1\n```\n\n| 项 | 状态 |\n|---|---|\n| 排序 | 完成 |", 250L)
+        )
+        val grouped = groupMessages(raw)
+        assertEquals(3, grouped.size)
+        assertEquals("帮我看看卡片问题", grouped[0].text)
+        assertEquals("note", grouped[1].role)
+        val notes = parseAdeNotes(grouped[1].text)
+        assertEquals(1, notes.size)
+        assertEquals("研发", notes[0].role)
+        assertEquals("交回了", notes[0].what)
+
+        assertEquals("assistant", grouped[2].role)
+        val blocks = parseMarkdownBlocks(grouped[2].text)
+        assertTrue(blocks[0] is MdBlock.Heading)
+        assertTrue(blocks[1] is MdBlock.Paragraph)
+        assertTrue(blocks[2] is MdBlock.BulletList)
+        assertTrue(blocks[3] is MdBlock.CodeBlock)
+        assertTrue(blocks[4] is MdBlock.Table)
+        val table = blocks[4] as MdBlock.Table
+        assertEquals(listOf("项", "状态"), table.headers)
+        assertEquals(listOf(listOf("排序", "完成")), table.rows)
+    }
+
+    @Test fun formatsModelSpecsAndUsageResetCountdownLikeMac() {
+        val models = listOf(
+            ModelInfo(
+                cli = "claude",
+                name = "Claude Code",
+                defaultVariant = "claude-opus-5-5",
+                defaultEffort = "high",
+                variants = listOf(ModelVariant("claude-opus-5-5", "Opus 5.5", listOf("low", "high", "max")))
+            )
+        )
+        assertEquals("Opus 5.5 高", specShortLabel(ModelSpec("claude", "claude-opus-5-5", "high"), models))
+        val usage = AccountUsage(
+            cli = "claude",
+            plan = "Max",
+            windows = listOf(UsageWindow("5 小时", 83.4, 0L), UsageWindow("每周", 41.2, 0L)),
+            note = "",
+            at = 1000L
+        )
+        // 顶上的小表看每周的
+        assertEquals(41, usage.peakPercent)
+        assertEquals("已重置", formatResetTime(900L, nowMs = 1000L))
+        assertEquals("30 分钟后重置", formatResetTime(1_000L + 30 * 60_000L, nowMs = 1_000L))
+        assertEquals("3 小时后重置", formatResetTime(1_000L + 3 * 3600_000L, nowMs = 1_000L))
+    }
+
+    @Test fun hidesAdeMentionContextInUserBubbles() {
+        val raw = "@数据观察 看下它的结论\n\n[ADE · 提到的任务]\n「数据观察」（id 1234abcd）最近结论：……\n要问它用 ade send 1234abcd"
+        assertEquals("@数据观察 看下它的结论", ownWords(raw))
+        // 没有这段的照旧
+        assertEquals("继续", ownWords("继续"))
+        // 只有一个换行的不算（是你自己写的字）
+        assertEquals("a\n[ADE · 提到的任务] b", ownWords("a\n[ADE · 提到的任务] b"))
+        val groups = groupMessages(listOf(Line("user", raw, 1L)))
+        assertEquals(1, groups.size)
+        assertEquals("user", groups[0].role)
+        assertEquals("@数据观察 看下它的结论", groups[0].text)
+    }
+
+    @Test fun attachmentPathsBecomeThumbnailsLikeMac() {
+        val t = "[图1：/Users/x/.yolo/ade/uploads/20806/粘贴的图片-230517.png]这些内容也没有啊 [文件2：/tmp/a.log]"
+        assertEquals(listOf("/Users/x/.yolo/ade/uploads/20806/粘贴的图片-230517.png"), attachedImages(t))
+        assertEquals("[图1]这些内容也没有啊 [文件2]", hideAttachmentPaths(t))
+        assertEquals(emptyList<String>(), attachedImages("没有附件"))
+    }
+
+    @Test fun attachmentTagsExpandToPathsOnSend() {
+        val paths = listOf("/u/a.jpg", "/u/b.jpg")
+        assertEquals("看这个 [图1：/u/a.jpg] 和 [图2：/u/b.jpg]", expandAttachments("看这个 [图1] 和 [图2]", paths))
+        // 记号删掉了的图放在最后
+        assertEquals("只留第二张 [图2：/u/b.jpg] [图1：/u/a.jpg]", expandAttachments("只留第二张 [图2]", paths))
+        assertEquals("没图", expandAttachments("没图", emptyList()))
+    }
+
+    @Test fun localFileLinksAreRecognised() {
+        assertEquals(true, LocalFiles.isLocal("/Users/x/.yolo/ade/reports/14f2d46a.html"))
+        assertEquals(true, LocalFiles.isLocal("~/.yolo/ade/reports/a.md"))
+        assertEquals(true, LocalFiles.isLocal("file:///Users/x/out/run.log"))
+        assertEquals(false, LocalFiles.isLocal("https://example.com/a.html"))
+        assertEquals(false, LocalFiles.isLocal("/Users/x/app.apk"))
+        assertEquals(false, LocalFiles.isLocal("scripts/ads.gd"))
+    }
+
+    @Test fun imagesAndFilesNumberSeparately() {
+        val items = listOf("图:/u/a.jpg", "文件:/u/b.pdf", "图:/u/c.png")
+        assertEquals("看 [图1：/u/a.jpg] [文件1：/u/b.pdf] [图2：/u/c.png]", expandAll("看 [图1] [文件1] [图2]", items))
+        assertEquals("只留文件 [文件1：/u/b.pdf] [图1：/u/a.jpg] [图2：/u/c.png]", expandAll("只留文件 [文件1]", items))
+    }
+
+    @org.junit.Test
+    fun choicesMarkedSuggestedAreClickable() {
+        val o = choicesOf("选一种处理：\nA（建议）：先放着不批。\nB：直接驳回这次审批。\nC：在 prod 上撤回。")
+        org.junit.Assert.assertEquals(listOf("A", "B", "C"), o?.map { it.letter })
+    }
+
+    @Test fun optionsThatNeedSomethingPastedAskForIt() {
+        listOf("去查了，结果如下", "编号是 xxx", "1：路径是 …", "我贴内容", "1A Play 审核，我截图给你", "查了：{查询结果}").forEach { assertEquals(it, true, needNote(it)) }
+        listOf("没有权限查", "1A", "2A 发给小王", "1 都是", "保持现在", "你只给草稿，我自己贴", "1 截图", "1 是").forEach { assertEquals(it, false, needNote(it)) }
+        val items = listOf(TodoItem(1, "执行上面这条 SQL，把结果贴给我。回「去查了，结果如下」或「没有权限查」。", emptyList()))
+        // 还没贴：什么都不发
+        assertEquals("", buildTodoReply(items, mapOf("0" to "去查了，结果如下"), emptyMap(), emptyList()))
+        assertEquals("去查了，结果如下：\n| a |\n| \$1 |", buildTodoReply(items, mapOf("0" to "去查了，结果如下"), mapOf("0" to "| a |\n| \$1 |"), emptyList()))
+        assertEquals("查了：\$1", buildTodoReply(items, mapOf("0" to "查了：{查询结果}"), mapOf("0" to "\$1"), emptyList()))
+        assertEquals("编号是 7", buildTodoReply(items, mapOf("0" to "编号是 xxx"), mapOf("0" to "7"), emptyList()))
+    }
+}
