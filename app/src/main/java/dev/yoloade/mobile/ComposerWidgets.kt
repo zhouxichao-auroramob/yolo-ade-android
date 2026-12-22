@@ -224,7 +224,8 @@ internal fun ConversationComposer(
     ) {
         HorizontalDivider(color = AdeBorder.copy(alpha = 0.45f))
 
-        if (canQuick && draft.isBlank()) {
+        // 在干活时不摆：这时候多半在看它做事，屏幕留给对话
+        if (canQuick && draft.isBlank() && !isBusy) {
             // 不横着滑（手机底部左右滑会被当成切应用）：只一行，放得下几个放几个
             FlowRow(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
@@ -278,9 +279,14 @@ internal fun ConversationComposer(
         if (voice.listening) VoiceCapsule(if (voice.converting) voice.text else "", voice.level, voiceCancel)
 
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
             verticalAlignment = Alignment.Bottom
         ) {
+            Box(Modifier.size(40.dp, 44.dp).clip(RoundedCornerShape(12.dp)).clickable { tray = if (tray == "tools") null else "tools" }, contentAlignment = Alignment.Center) {
+                if (s.uploading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = AdeBlue, strokeWidth = 2.dp)
+                else Icon(painterResource(R.drawable.ic_add_circle), "工具", Modifier.size(23.dp), tint = if (tray == "tools") AdeBlue else Color(0xFFCBD5E1))
+            }
+            Spacer(Modifier.width(2.dp))
             Row(
                 Modifier
                     .weight(1f)
@@ -371,13 +377,12 @@ internal fun ConversationComposer(
             }
         }
 
-        // 底下一行不横着滑：「＋」开工具（图片视频 / 文件 / 我先睡了 / 暂存 / 发给），右边一颗写着现在的模型和权限，点开改设置
+        // 底下一行小字：现在的模型和权限，点开改设置；右边是上下文用了多少
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 40.dp, end = 8.dp, bottom = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BarChip(if (s.uploading) "传输中…" else "", icon = R.drawable.ic_add_circle, on = tray == "tools") { tray = if (tray == "tools") null else "tools" }
             val summary = listOfNotNull(
                 taskSpecLabel(task, s.overview.models),
                 if (task.cli in setOf("claude", "codex", "agy", "")) permLabel(perm, task.cli) else null
@@ -387,7 +392,7 @@ internal fun ConversationComposer(
             }
             detail?.context?.let { ctx ->
                 val hot = ctx.percent >= (detail.compactAt ?: 80)
-                BarChip("${ctx.percent}%", warn = hot) { s.panel = Panel.Context }
+                BarChip("上下文 ${ctx.percent}%", warn = hot) { s.panel = Panel.Context }
             }
         }
 
@@ -445,12 +450,11 @@ internal fun ConversationComposer(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun BarChip(label: String, value: String = "", on: Boolean = false, warn: Boolean = false, enabled: Boolean = true, icon: Int? = null, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
-    val fg = when { warn -> AdeAmber; on -> AdeBlue; else -> Color(0xFFCBD5E1) }
+    val fg = when { warn -> AdeAmber; on -> AdeBlue; else -> AdeDim }
     Row(
         Modifier
-            .height(32.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (on) AdeBlue.copy(alpha = 0.12f) else if (warn) AdeAmber.copy(alpha = 0.12f) else Color(0xFF162033))
+            .height(28.dp)
+            .clip(RoundedCornerShape(8.dp))
             .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLong)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically

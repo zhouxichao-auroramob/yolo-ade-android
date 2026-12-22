@@ -694,7 +694,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                     },
                     loadImage = imageLoader
                 )
-                RanSteps(msg.ran)
+                RanSteps(msg.ran, s::openDiff)
                 }
             }
             if (detail?.more == true) {
@@ -720,16 +720,14 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
         Text(stringResource(R.string.sending), color = AdeBlue, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
     }
 
-    // 实时执行进展面板 & 后台命令（完整对齐 Mac 截图 1：在想… 已经跑了 N 秒、N 步 ↓ 展开步骤、■ 打断）
+    // 眼下在做什么：平时一行，点开看每一步；打断只在输入框右边那一个
     if (detail?.asking == null) {
         LiveActivityBar(
             task = task,
             detail = detail,
             children = roles,
             expanded = task.id in s.feedExpanded,
-            working = s.working,
-            onToggleExpand = { s.toggleFeedExpanded(task.id) },
-            onInterrupt = { s.interrupt(task.id) }
+            onToggleExpand = { s.toggleFeedExpanded(task.id) }
         )
     }
 
@@ -1000,6 +998,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 Panel.Order -> "调整项目顺序"
                 Panel.Stats -> "用量统计"
                 Panel.Schedules -> "定时任务"
+                Panel.Diff -> s.diffPath.substringAfterLast('/')
                 Panel.Handoff -> "交给其他机器"
                 Panel.NewProject -> "加项目"
                 Panel.CliVersions -> "电脑上的 CLI 版本"
@@ -1277,6 +1276,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 Panel.Order -> ProjectOrder(s)
                 Panel.Stats -> StatsView(s)
                 Panel.Schedules -> SchedulesPanel(s)
+                Panel.Diff -> DiffPanel(s)
                 Panel.TaskMenu -> {
                     val target = s.parent ?: return@Column
                     var name by remember(target.id) { mutableStateOf(target.title) }

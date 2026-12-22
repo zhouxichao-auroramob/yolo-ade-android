@@ -91,13 +91,11 @@ internal fun LiveActivityBar(
     detail: Detail?,
     children: List<Task>,
     expanded: Boolean,
-    working: Boolean,
-    onToggleExpand: () -> Unit,
-    onInterrupt: () -> Unit
+    onToggleExpand: () -> Unit
 ) {
     val live = detail?.live
     val busy = task.status == "busy"
-    val jobs = task.jobCmds
+    val jobs = otherJobs(task.jobCmds, if (busy) runningSteps(live?.steps.orEmpty()) else emptyList())
     if (!task.terminal && !busy && jobs.isEmpty() && live == null) return
 
     var nowMs by remember(task.id) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -152,81 +150,45 @@ internal fun LiveActivityBar(
 
     val allSteps = live?.steps.orEmpty()
     val stepCount = live?.count ?: allSteps.size
-    // 做完了（不在干活、也没后台命令）：只留一行「这一轮做完了 · 用了多久 · N 步 ↓」，点了才展开（跟电脑上一样）
-    val done = !busy && jobs.isEmpty()
-    val canExpand = if (done) allSteps.isNotEmpty() else allSteps.size > 1
+    val canExpand = allSteps.isNotEmpty() || jobs.isNotEmpty()
+    val open = expanded && canExpand
     val running = if (busy) runningSteps(allSteps) else emptyList()
-    val visibleSteps = when {
-        expanded && canExpand -> allSteps
-        done -> emptyList()
-        busy -> running.ifEmpty { allSteps.takeLast(1) }.takeLast(3)
-        else -> allSteps.takeLast(1)
-    }
+    val visibleSteps = if (open) allSteps else emptyList()
+    // 收起时只有一行，屏幕留给对话：在干活就写正在做的那一步，点这一行展开看每一步、原命令和后台命令
+    val lineText = if (busy && !hasProblem && !open) (running.lastOrNull()?.text ?: headText) else headText
+    val lineTime = if (open) elapsedText else elapsedText.removePrefix("已经跑了 ")
 
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(Color(0xFF11192B))
-            .border(1.dp, if (hasProblem) AdeRed.copy(alpha = 0.55f) else Color(0xFF253450), RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .then(if (hasProblem) Modifier.border(1.dp, AdeRed.copy(alpha = 0.55f), RoundedCornerShape(10.dp)) else Modifier)
+            .then(if (canExpand) Modifier.clickable(onClick = onToggleExpand) else Modifier)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        // Header row（对齐 Mac feedbox dhead）
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.size(8.dp).background(headColor, CircleShape))
+            Box(Modifier.size(7.dp).background(headColor, CircleShape))
             Text(
-                headText,
+                lineText,
                 fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = headColor,
-                maxLines = 1,
+                color = if (busy && !hasProblem) AdeText else headColor,
+                maxLines = if (hasProblem) 3 else 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier.weight(1f)
             )
-            if (elapsedText.isNotEmpty()) {
-                Text(elapsedText, fontSize = 11.5.sp, color = AdeDim, maxLines = 1)
-            }
-            if (stepCount > 0) {
-                Surface(
-                    color = if (expanded) AdeSubtle else Color.Transparent,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = if (canExpand) Modifier.clickable(onClick = onToggleExpand) else Modifier
-                ) {
-                    Text(
-                        if (canExpand) "$stepCount 步 ${if (expanded) "↑" else "↓"}" else "$stepCount 步",
-                        fontSize = 11.5.sp,
-                        color = if (canExpand) AdeBlue else AdeDim,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            if (busy) {
-                Surface(
-                    color = Color(0xFF1C2740),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, AdeBorder),
-                    modifier = Modifier.clickable(enabled = !working, onClick = onInterrupt)
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(Modifier.size(7.dp).background(AdeDim, RoundedCornerShape(1.5.dp)))
-                        Text("打断", fontSize = 11.5.sp, color = AdeText)
-                    }
-                }
-            }
+            if (jobs.isNotEmpty() && !open) Text("后台 ${jobs.size}", fontSize = 11.5.sp, color = AdeGreen, maxLines = 1)
+            if (lineTime.isNotEmpty()) Text(lineTime, fontSize = 11.5.sp, color = AdeDim, maxLines = 1)
+            if (canExpand) Text("${if (stepCount > 0) "$stepCount 步 " else ""}${if (open) "↑" else "↓"}", fontSize = 11.5.sp, color = AdeBlue, maxLines = 1)
         }
 
-        // Steps list（收起显示正在跑的，展开显示最近 20 步并支持滚动）
+        // 展开：最近 20 步，可以滚动
         if (visibleSteps.isNotEmpty()) {
-            val stepsMod = if (expanded) Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()) else Modifier.fillMaxWidth()
+            val stepsMod = Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState(Int.MAX_VALUE))   // 一展开就在最新那步
             Column(stepsMod, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (expanded && stepCount > allSteps.size) {
+                if (stepCount > allSteps.size) {
                     Text("更早还有 ${stepCount - allSteps.size} 步", fontSize = 11.sp, color = AdeDim.copy(alpha = 0.7f))
                 }
                 visibleSteps.forEach { step ->
@@ -263,11 +225,10 @@ internal fun LiveActivityBar(
         }
 
         // 后台命令行（对齐 Mac jobRow）
-        if (jobs.isNotEmpty()) {
-            val first = jobs.first()
+        if (open) jobs.forEach { first ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "后台在跑${if (jobs.size > 1) " ${jobs.size} 条" else ""}：",
+                    "后台在跑：",
                     fontSize = 11.5.sp,
                     color = AdeGreen,
                     fontWeight = FontWeight.Medium
@@ -808,12 +769,25 @@ internal fun CommandText(cmd: String) {
 
 /** 对话里：说完一段话以后做的步骤收成一行，点开看每一步和原命令 */
 @Composable
-internal fun RanSteps(ran: List<LiveStep>) {
+internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Unit) {
     if (ran.isEmpty()) return
+    val edits = remember(ran) { editsOf(ran) }
     var open by remember(ran.first().at) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        var allFiles by remember(ran.first().at) { mutableStateOf(false) }
+        (if (allFiles) edits else edits.take(6)).forEach { (e, ids) ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF11192B)).clickable { onEdit(e.path, ids) }.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(e.path.substringAfterLast('/'), Modifier.weight(1f, fill = false), fontSize = 12.5.sp, color = AdeText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (e.add > 0) Text("+${e.add}", fontSize = 12.sp, color = AdeGreen)
+                if (e.del > 0) Text("−${e.del}", fontSize = 12.sp, color = AdeRed)
+            }
+        }
+        if (!allFiles && edits.size > 6) Text("还有 ${edits.size - 6} 个文件 ↓", Modifier.clickable { allFiles = true }.padding(vertical = 5.dp), fontSize = 12.sp, color = AdeBlue)
         Text(
-            "${ran.size} 步${ran.count { it.failed }.let { n -> if (n > 0) "（$n 步没成）" else "" }} ${if (open) "↑" else "↓"}  ${if (open) "" else ran.joinToString("、") { it.text }.take(200)}",
+            "${ran.size} 步${ran.count { it.failed }.let { n -> if (n > 0) "（$n 步没成）" else "" }} ${if (open) "↑" else "↓"}",
             fontSize = 12.sp, color = AdeDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { open = !open }.padding(vertical = 5.dp)
         )
@@ -826,4 +800,51 @@ internal fun RanSteps(ran: List<LiveStep>) {
             if (step.out.isNotBlank()) Text(step.out, Modifier.padding(start = 12.dp, bottom = 4.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = AdeRed.copy(alpha = 0.85f), maxLines = 8, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+/** 一段回复里改过的文件：同一个文件改几次的合成一条，带上是哪几步 */
+internal fun editsOf(ran: List<LiveStep>): List<Pair<Edited, List<String>>> =
+    ran.flatMap { st -> st.files.map { it to st.id } }.groupBy { it.first.path }.map { (p, l) ->
+        Edited(p, l.sumOf { it.first.add }, l.sumOf { it.first.del }) to l.map { it.second }.distinct()
+    }
+
+/** 正在做的那步本身就在跑的命令，不再当「后台」列一遍 */
+internal fun otherJobs(jobs: List<JobCmd>, running: List<LiveStep>): List<JobCmd> {
+    val flat = { t: String -> t.removePrefix("运行 ").replace(Regex("\\s+"), "").take(50) }
+    val doing = running.map { flat(it.cmd.ifBlank { it.text }) }.toSet()
+    return jobs.filter { flat(it.cmd) !in doing }
+}
+
+/** 一个文件改了哪几行：不折行，左右滑着看 */
+@Composable
+internal fun DiffPanel(s: MobileState) {
+    Text(s.diffPath, fontSize = 12.sp, color = AdeDim)
+    val r = s.diff ?: run { Text("在读改动…", fontSize = 13.sp, color = AdeDim); return }
+    val files = r.optJSONArray("files")?.let { a -> List(a.length()) { a.getJSONObject(it) } }.orEmpty().filter { it.optString("path") == s.diffPath }
+    val hunks = files.flatMap { f -> f.getJSONArray("hunks").let { a -> List(a.length()) { a.getJSONObject(it) } } }
+    if (hunks.isEmpty()) {
+        Text(r.optString("err").ifBlank { if (files.any { it.optString("kind") == "deleted" }) "这个文件被删掉了" else "记录里没留下具体改了哪几行" }, fontSize = 13.sp, color = AdeDim)
+        return
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(AdeCodeBg).horizontalScroll(rememberScrollState()).padding(vertical = 6.dp).width(IntrinsicSize.Max)) {
+        hunks.forEachIndexed { i, h ->
+            if (i > 0) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = AdeBorder)
+            var a = if (h.isNull("old")) null else h.optInt("old")
+            var b = if (h.isNull("new")) null else h.optInt("new")
+            val lines = h.getJSONArray("lines")
+            for (k in 0 until lines.length()) {
+                val l = lines.getString(k); val c = l.firstOrNull() ?: ' '
+                val n = if (c == '-') a else b
+                if (c != '+') a = a?.plus(1)
+                if (c != '-') b = b?.plus(1)
+                val tone = when (c) { '+' -> AdeGreen; '-' -> AdeRed; else -> null }
+                Row(Modifier.fillMaxWidth().background(tone?.copy(alpha = 0.14f) ?: Color.Transparent).padding(end = 12.dp)) {
+                    Text(n?.toString().orEmpty(), Modifier.width(38.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 17.sp, color = AdeDim.copy(alpha = 0.6f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                    Text(if (c == '-') "−" else c.toString(), Modifier.width(18.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 17.sp, color = tone ?: AdeDim, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Text(l.drop(1), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 17.sp, color = AdeText, softWrap = false, maxLines = 1)
+                }
+            }
+        }
+    }
+    if (r.optBoolean("cut")) Text("改动太长，后面的到电脑上看", fontSize = 12.sp, color = AdeDim)
 }

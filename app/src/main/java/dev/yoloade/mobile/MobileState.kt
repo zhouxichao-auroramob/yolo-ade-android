@@ -20,7 +20,7 @@ enum class Panel {
     Tasks, Tags, EditTags, New, Help, Disconnect,
     Perm, Target, Stash, Context, Away,
     ModelPicker, CrossReview, Usage, Terminal, TaskMenu, FileView,
-    Handoff, NewProject, CliVersions, Order, Stats, Schedules
+    Handoff, NewProject, CliVersions, Order, Stats, Schedules, Diff
 }
 
 enum class ModelPickerMode { Task, Kid, ReviewSpec, CrossReview }
@@ -636,6 +636,19 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     /** 只读请求（git、交接状态、版本……）：电脑回什么就给什么 */
     private suspend fun ask(body: org.json.JSONObject) = bridge.writeFull(device, body.put("id", body.optString("id", taskId)))
     private fun writeBody(action: String, id: String) = org.json.JSONObject().put("action", action).put("id", id).put("requestId", UUID.randomUUID().toString())
+
+    /** 点开的那个文件改了什么：路径；内容（null 是还在读） */
+    var diffPath by mutableStateOf("")
+    var diff by mutableStateOf<org.json.JSONObject?>(null)
+    fun openDiff(path: String, steps: List<String>) {
+        if (!online) { notice = "连上电脑才看得到改动"; return }
+        diffPath = path; diff = null; panel = Panel.Diff
+        val body = org.json.JSONObject().put("action", "step_diff").put("id", taskId).put("steps", org.json.JSONArray(steps))
+        viewModelScope.launch {
+            val r = runCatching { ask(body) }.getOrElse { org.json.JSONObject().put("err", "这次没读到，关掉再点一次") }
+            if (diffPath == path) diff = r
+        }
+    }
 
     // 这个任务的 git：分支、几处没提交的改动、几个没推的提交
     var git by mutableStateOf<org.json.JSONObject?>(null)
