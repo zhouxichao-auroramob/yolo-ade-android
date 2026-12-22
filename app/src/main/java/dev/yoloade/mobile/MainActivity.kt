@@ -401,20 +401,22 @@ private fun Sessions(s: MobileState) {
             modifier = Modifier.size(40.dp)
         ) { Icon(Icons.Default.Add, "新建任务", Modifier.size(22.dp)) }
     }
-    if (!s.online) {
+    // 刚打开、还在连：写在下面那一行原来放电脑名的位置，连上后列表不会跳一下
+    val connecting = !s.online && s.error.isEmpty()
+    if (!s.online && !connecting) {
         Text(
             stringResource(R.string.disconnected),
             Modifier.padding(horizontal = 16.dp).clickable { s.settings = true },
             fontSize = 12.sp, color = AdeAmber
         )
     }
-    if (data.usage.any { it.windows.isNotEmpty() } || s.devices[s.device] != null) {
+    if (data.usage.any { it.windows.isNotEmpty() } || s.devices[s.device] != null || connecting) {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 现在看的是哪台电脑：一直写着，点了去切换
-            s.devices[s.device]?.let { name ->
+            (s.devices[s.device] ?: if (connecting) "正在连接…" else null)?.let { name ->
                 Row(
                     Modifier.padding(end = 8.dp).height(30.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF131D30)).border(1.dp, AdeBorder, RoundedCornerShape(10.dp)).clickable { s.settings = true }.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically

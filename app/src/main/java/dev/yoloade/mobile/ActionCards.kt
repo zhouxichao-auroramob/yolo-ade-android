@@ -813,16 +813,17 @@ internal fun RanSteps(ran: List<LiveStep>) {
     var open by remember(ran.first().at) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Text(
-            "${ran.size} 步 ${if (open) "↑" else "↓"}  ${if (open) "" else ran.joinToString("、") { it.text }.take(200)}",
+            "${ran.size} 步${ran.count { it.failed }.let { n -> if (n > 0) "（$n 步没成）" else "" }} ${if (open) "↑" else "↓"}  ${if (open) "" else ran.joinToString("、") { it.text }.take(200)}",
             fontSize = 12.sp, color = AdeDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { open = !open }.padding(vertical = 5.dp)
         )
         if (open) ran.forEach { step ->
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(step.text, Modifier.weight(1f), fontSize = 12.sp, color = AdeText.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(step.text, Modifier.weight(1f), fontSize = 12.sp, color = if (step.failed) AdeRed else AdeText.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (step.done > 0L) Text(formatDuration(maxOf(0L, (step.done - step.at) / 1000L)), Modifier.padding(start = 8.dp), fontSize = 11.sp, color = AdeDim)
             }
             CommandText(step.cmd)
+            if (step.out.isNotBlank()) Text(step.out, Modifier.padding(start = 12.dp, bottom = 4.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = AdeRed.copy(alpha = 0.85f), maxLines = 8, overflow = TextOverflow.Ellipsis)
         }
     }
 }

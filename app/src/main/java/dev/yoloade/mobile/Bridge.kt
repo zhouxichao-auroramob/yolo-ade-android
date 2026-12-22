@@ -75,6 +75,8 @@ data class Task(
 
 data class Line(val role: String, val text: String, val at: Long, val ran: List<LiveStep> = emptyList())
 
+private fun lineOf(o: JSONObject) = Line(o.string("role"), o.string("text"), o.optLong("at", 0L), o.optJSONArray("ran")?.items(::stepOf).orEmpty())
+
 data class ContextUsage(val used: Long, val window: Long) {
     val percent: Int get() = if (window <= 0L) 0 else ((used * 100L + window / 2L) / window).toInt().coerceIn(0, 100)
 }
@@ -147,9 +149,9 @@ data class HostModel(val cli: String, val name: String, val works: Boolean?, val
 data class HostInfo(val id: String, val name: String, val target: String = "", val models: List<HostModel> = emptyList())
 
 /** 一步。done：几点做完；0 = 还没结果（在跑）；-1 = 电脑上的 ADE 旧，没说 */
-data class LiveStep(val text: String, val at: Long, val cmd: String = "", val done: Long = -1L)
+data class LiveStep(val text: String, val at: Long, val cmd: String = "", val done: Long = -1L, val out: String = "", val failed: Boolean = false)
 
-private fun stepOf(o: JSONObject) = LiveStep(o.string("text"), o.optLong("at", 0L), o.string("cmd"), if (o.has("done")) o.optLong("done", 0L) else -1L)
+private fun stepOf(o: JSONObject) = LiveStep(o.string("text"), o.optLong("at", 0L), o.string("cmd"), if (o.has("done")) o.optLong("done", 0L) else -1L, o.string("out"), o.optBoolean("failed"))
 
 /** 哪几步正在做：同时发了几步时，先发的可能还在跑，不能拿最后一步当正在做的 */
 internal fun runningSteps(steps: List<LiveStep>): List<LiveStep> =
@@ -335,11 +337,6 @@ class Rejected(message: String) : IOException(message)
 
 data class Update(val device: String, val devices: Map<String, String>, val overview: Overview?, val detail: Detail?)
 
-fun mergeMessages(before: List<Line>, keep: Int, tail: List<Line>): List<Line> {
-    if (keep !in 0..before.size) throw IOException("消息顺序异常，正在重新同步")
-    return before.take(keep) + tail
-}
-
 fun loginTicket(contents: String): String? = Regex("ade-login:v[12]:([a-zA-Z0-9_-]{43})(?::[0-9a-f]{64})?").matchEntire(contents)?.groupValues?.get(1)
 
 /** 扫码登录的二维码里带的电脑证书指纹（v2 才有） */
@@ -352,7 +349,22 @@ fun safetyCode(fp: String): String = fp.take(24).uppercase().chunked(4).joinToSt
 
 class Bridge(private val context: Context) {
     private val preferences = context.getSharedPreferences("relay", Context.MODE_PRIVATE)
+    private val saved = Saved(java.io.File(context.filesDir, "last"))
     @Volatile private var token = ""
+
+    /** 上次看到的项目和任务列表 */
+    suspend fun savedOverview(device: String): Overview? = withContext(Dispatchers.IO) {
+        runCatching { saved.list(device)?.let { overview(it.fields) } }.getOrNull()
+    }
+
+    /** 上次看到的对话：当时的确认、正在做的步骤现在多半过时了，不摆 */
+    suspend fun savedDetail(id: String): Detail? = withContext(Dispatchers.IO) {
+        runCatching {
+            saved.task(id)?.let { t ->
+                detail(t.detail).copy(messages = t.messages.map(::lineOf), menu = false, asking = null, termMenu = null, live = null, activity = null, stuck = null, suggest = "", terminalScreen = "")
+            }
+        }.getOrNull()
+    }
     var email = ""
         private set
     private val cloudCert by lazy { context.resources.openRawResource(R.raw.cloud).use { it.readBytes() } }
@@ -447,6 +459,7 @@ class Bridge(private val context: Context) {
             cipher.init(Cipher.ENCRYPT_MODE, cipherKey())
             val bytes = cipher.iv + cipher.doFinal(session.toString().toByteArray())
             preferences.edit().putString("cloud", Base64.encodeToString(bytes, Base64.NO_WRAP)).apply()
+            signedOut = false
             this@Bridge.email = session.getString("email")
             token = session.getString("token")
         }
@@ -454,6 +467,8 @@ class Bridge(private val context: Context) {
 
     fun disconnect(): String {
         preferences.edit().clear().apply()
+        signedOut = true
+        saved.clear()
         val old = token
         token = ""
         email = ""
@@ -465,6 +480,8 @@ class Bridge(private val context: Context) {
     }
 
     @Volatile private var retryDnsAt = 0L
+    /** 退出登录后，还没断干净的连接不能再把内容写回手机 */
+    @Volatile private var signedOut = false
 
     private fun cloud(raw: Socket, body: JSONObject): SSLSocket {
         val address = if (SystemClock.elapsedRealtime() < retryDnsAt) "121.43.132.225" else try {
@@ -518,6 +535,8 @@ class Bridge(private val context: Context) {
     fun watch(device: String, id: String, limit: Int = 60): Flow<Update> = callbackFlow {
         val raw = Socket()
         val job = launch(Dispatchers.IO) {
+            var from = ""
+            val flush = { if (from.isNotEmpty() && !signedOut) saved.flush(from, id) }
             try {
                 route(raw, device) { link, socket ->
                     val available = devices(link)
@@ -526,8 +545,12 @@ class Bridge(private val context: Context) {
                         return@route
                     }
                     require(id.none { it.isISOControl() })
+                    val name = link.getString("device")
+                    var list = saved.list(name)
+                    var task = saved.task(id)
+                    val have = haveHeader(list, task)
                     socket.getOutputStream().apply {
-                        val extra = if (limit > 60) "X-ADE-Limit: $limit\r\n" else ""
+                        val extra = (if (limit > 60) "X-ADE-Limit: $limit\r\n" else "") + "X-ADE-Have: $have\r\n"
                         write("GET /events HTTP/1.1\r\nHost: desktop.local\r\nAccept: text/event-stream\r\nX-ADE-Task: $id\r\n$extra\r\n".toByteArray())
                         flush()
                     }
@@ -535,27 +558,56 @@ class Bridge(private val context: Context) {
                     socket.soTimeout = 6500
                     if (reader.readLine() != "HTTP/1.1 200 OK") throw IOException("订阅失败")
                     while (reader.readLine()?.isNotEmpty() == true) { }
-                    val state = JSONObject()
                     var current: Detail? = null
+                    var first = true
+                    var flushedAt = SystemClock.elapsedRealtime()
                     while (isActive) {
                         val line = reader.readLine() ?: throw IOException("电脑已断开")
                         if (!line.startsWith("data: ")) continue
                         val data = parse(line.substring(6))
+                        val marks = data.optJSONObject("hash")
+                        val fields = JSONObject()
+                        val hash = JSONObject()
                         for (field in listOf("projects", "tasks", "quickPrompts", "models", "badModels", "usage", "hosts")) {
-                            if (data.has(field) && !data.isNull(field)) state.put(field, data.getJSONArray(field))
-                        }
-                        if (data.has("detail")) {
-                            current = data.optJSONObject("detail")?.let { delta ->
-                                val patch = detail(delta)
-                                patch.copy(messages = mergeMessages(current?.messages.orEmpty(), delta.optInt("keep"), patch.messages))
+                            if (data.has(field) && !data.isNull(field)) {
+                                fields.put(field, data.getJSONArray(field))
+                                marks?.string(field)?.takeIf { it.isNotEmpty() }?.let { hash.put(field, it) }
+                            } else if (marks != null || !first) {
+                                // 没发来的就是没变（旧版电脑连上时发全份，那时没有的就是真没有）
+                                list?.fields?.optJSONArray(field)?.let { fields.put(field, it) }
+                                list?.hash?.string(field)?.takeIf { it.isNotEmpty() }?.let { hash.put(field, it) }
                             }
                         }
-                        trySend(Update(link.getString("device"), available, overview(state), current))
+                        val nextList = SavedList(fields, hash)
+                        list = nextList
+                        if (data.has("detail")) {
+                            val delta = data.optJSONObject("detail")
+                            if (delta == null) { task = null; current = null }
+                            else {
+                                val tail = delta.optJSONArray("messages")?.items { it }.orEmpty()
+                                val skip = delta.optInt("skip")
+                                val keep = delta.optInt("keep")
+                                // 第一次：留下的那些来自手机存的；之后接着手里的
+                                val shown = current?.messages ?: if (keep > 0) task?.messages.orEmpty().map(::lineOf) else emptyList()
+                                val rows = if (skip + keep > 0) mergeMessages(task?.messages.orEmpty(), skip, keep, tail) else tail
+                                current = detail(delta).let { it.copy(messages = if (skip + keep > 0) mergeMessages(shown, skip, keep, it.messages) else it.messages) }
+                                delta.remove("messages")
+                                task = SavedTask(delta, rows).also { if (id.isNotEmpty() && !signedOut) saved.keep(id, it) }
+                            }
+                        }
+                        if (!signedOut) saved.keep(name, nextList)
+                        from = name
+                        trySend(Update(name, available, overview(fields), current))
+                        // 第一份马上存，之后最多 10 秒写一次；离开时再写一次
+                        if (first || SystemClock.elapsedRealtime() - flushedAt > 10_000) { flush(); flushedAt = SystemClock.elapsedRealtime() }
+                        first = false
                     }
                 }
                 close()
             } catch (e: Exception) {
                 close(e)
+            } finally {
+                flush()
             }
         }
         awaitClose { raw.close(); job.cancel() }
@@ -662,9 +714,7 @@ class Bridge(private val context: Context) {
     }
 
     private fun detail(data: JSONObject): Detail {
-        val messages = data.optJSONArray("messages")?.items {
-            Line(it.string("role"), it.string("text"), it.optLong("at", 0L), it.optJSONArray("ran")?.items(::stepOf).orEmpty())
-        }.orEmpty()
+        val messages = data.optJSONArray("messages")?.items(::lineOf).orEmpty()
         val ctx = data.optJSONObject("context")?.let {
             val w = it.optLong("window", 0L)
             if (w > 0L) ContextUsage(it.optLong("used", 0L), w) else null

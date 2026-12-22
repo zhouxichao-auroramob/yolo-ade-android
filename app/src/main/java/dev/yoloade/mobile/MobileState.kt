@@ -98,6 +98,8 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             signedIn = bridge.restore()
             device = bridge.chosenDevice
+            // 先摆上次看到的，再去连电脑
+            if (signedIn) bridge.savedOverview(device)?.let { overview = it }
             restoring = false
         }
     }
@@ -266,6 +268,10 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         online = false
         settings = false
         openTask("")
+        if (id.isNotEmpty()) viewModelScope.launch {
+            val old = bridge.savedOverview(id)
+            if (device == id && !online && overview.projects.isEmpty() && old != null) overview = old
+        }
     }
 
     suspend fun refreshDevices() {
@@ -388,6 +394,10 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         taskId = id
         // 进过的任务：先摆上次的内容（不再每次都「正在加载消息…」），新的到了再换
         detail = if (id.isEmpty()) null else detailCache[id]
+        if (id.isNotEmpty() && detail == null) viewModelScope.launch {
+            val old = bridge.savedDetail(id)
+            if (taskId == id && detail == null) detail = old
+        }
         if (id.isNotEmpty()) {
             settings = false
             parent?.let { lastTask[it.project] = it.id; projectId = it.project }

@@ -11,12 +11,37 @@ class StreamTest {
     private val reply = partial.copy(text = "正在处理")
 
     @Test fun growingReplyReplacesOnlyTheChangedTail() {
-        assertEquals(listOf(question, reply), mergeMessages(listOf(question, partial), 1, listOf(reply)))
-        assertEquals(listOf(reply), mergeMessages(listOf(question, partial), 0, listOf(reply)))
+        assertEquals(listOf(question, reply), mergeMessages(listOf(question, partial), 0, 1, listOf(reply)))
+        assertEquals(listOf(reply), mergeMessages(listOf(question, partial), 0, 0, listOf(reply)))
     }
 
     @Test(expected = IOException::class) fun missingPrefixRequiresFreshSnapshot() {
-        mergeMessages(emptyList(), 1, listOf(reply))
+        mergeMessages(emptyList(), 0, 1, listOf(reply))
+    }
+
+    @Test fun slidingWindowDropsTheOldestAndAppends() {
+        assertEquals(listOf(partial, reply), mergeMessages(listOf(question, partial), 1, 1, listOf(reply)))
+    }
+
+    @Test fun lastSeenContentSurvivesRestartAndTellsTheMacWhatItHas() {
+        val dir = java.nio.file.Files.createTempDirectory("saved").toFile()
+        val row = { t: String, h: String -> org.json.JSONObject().put("role", "user").put("text", t).apply { if (h.isNotEmpty()) put("h", h) } }
+        Saved(dir).apply {
+            keep("mac/1", SavedList(org.json.JSONObject("{\"projects\":[1],\"tasks\":[2]}"), org.json.JSONObject("{\"projects\":\"aa\"}")))
+            keep("t1", SavedTask(org.json.JSONObject("{\"perm\":\"x\"}"), listOf(row("一", "h1"), row("二", "h2"))))
+            keep("t2", SavedTask(org.json.JSONObject(), listOf(row("旧电脑发的", ""))))
+            flush("mac/1", "t1"); flush("mac/1", "t2")
+        }
+        val again = Saved(dir)
+        assertEquals("[2]", again.list("mac/1")!!.fields.getJSONArray("tasks").toString())
+        val have = org.json.JSONObject(haveHeader(again.list("mac/1"), again.task("t1")))
+        assertEquals("aa", have.getString("projects"))
+        assertEquals("[\"h1\",\"h2\"]", have.getJSONArray("msgs").toString())
+        assertEquals(false, org.json.JSONObject(haveHeader(null, again.task("t2"))).has("msgs"))
+        assertEquals("二", again.task("t1")!!.messages[1].getString("text"))
+        again.clear()
+        assertNull(Saved(dir).list("mac/1"))
+        assertNull(again.task("t1"))
     }
 
     @Test fun scannerOnlyAcceptsVersionedAdeTickets() {
