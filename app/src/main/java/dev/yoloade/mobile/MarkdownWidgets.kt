@@ -64,6 +64,7 @@ private fun AnnotatedString.Builder.fileLink(label: String, target: String) {
 internal object RunCmd {
     @Volatile var run: ((String) -> Unit)? = null
     private val WORDS = "bash sh zsh source cd npm npx pnpm yarn bun node deno python python3 pip pip3 uv git gh brew open make cargo go swift xcodebuild xcrun chmod cat tail head grep rg curl docker kubectl adb flutter gradle mvn java ssh scp rsync tar unzip mkdir cp mv lsof kill pkill env export ade codex claude agy gemini".split(" ").toSet()
+    private val BANG = Regex("^\\s*!\\s*[A-Za-z_./~][\\w./~=-]*\\s+\\S")
     private val ENV = Regex("^(?:[A-Z_][A-Z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\\S*)\\s+)+")
     private val NOT_CMD = "select insert update delete alter create drop with const let var return import from def class function error warning usage".split(" ").toSet()
     /** 名单里没有的命令看写法：英文小写开头、带「-x / --xx」参数，或者 for … done 这种整句；前面可以有 A=b */
@@ -81,8 +82,11 @@ internal object RunCmd {
         return ls.reduce { a, l -> a + (if (Regex("(\\||&&|&|;|\\bdo|\\bthen|\\belse|[{(])$").containsMatchIn(a)) " " else "; ") + l }
     }
     /** 代码块里能跑的命令：写明是 shell 的都算；写明是别的语言的不算；没写的看写法（多行的每一行都得像）。对齐电脑 */
-    fun block(code: String, language: String): String? {
-        val lang = language.trim().lowercase()
+    fun block(raw: String, language: String): String? {
+        // 它自己写了「! 命令」：就是让你跑的，去掉 ! 当 shell 命令
+        val bang = BANG.containsMatchIn(raw)
+        val code = if (bang) raw.replace(Regex("(?m)^\\s*!\\s*"), "") else raw
+        val lang = language.trim().lowercase().ifEmpty { if (bang) "sh" else "" }
         if (lang.isNotEmpty() && lang !in setOf("sh", "bash", "zsh", "shell", "console", "terminal", "shell-session")) return null
         val ls = lines(code.trim()); val one = oneLine(ls) ?: return null
         if (one.length > 4000 || Regex("<[^\\s<>|&;]*[\\u4e00-\\u9fff][^<>]*>").containsMatchIn(one)) return null
@@ -187,7 +191,7 @@ internal fun MarkdownContent(
     onCopyCode: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val blocks = parseMarkdownBlocks(text)
+    val blocks = remember(text) { parseMarkdownBlocks(text) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
             when (block) {
@@ -396,7 +400,20 @@ internal fun MessageBubble(
             }
         }
 
-        "command" -> {
+        // 定时任务到点：一行小字，点开看它要做的事
+        "command" -> if (msg.text.startsWith("定时到点：")) {
+            var open by remember(msg.at) { mutableStateOf(false) }
+            val all = msg.text.removePrefix("定时到点：").trim()
+            Text(
+                "⏱ 定时到点 · " + if (open) all else all.replace(Regex("^【[^】]*】\\s*"), "").lineSequence().first().substringBefore("。"),
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = AdeDim,
+                maxLines = if (open) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp)
+            )
+        } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(color = Color(0xFF1B2B4B), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, AdeBorder)) {
                     Text(

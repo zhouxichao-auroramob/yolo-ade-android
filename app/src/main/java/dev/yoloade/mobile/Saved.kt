@@ -16,6 +16,28 @@ internal fun <T> mergeMessages(before: List<T>, skip: Int, keep: Int, tail: List
     return before.subList(skip, skip + keep) + tail
 }
 
+/** 电脑发来的一行：大的是压缩过的（dataz）。不是数据就 null */
+internal fun unpackLine(line: String): String? = when {
+    line.startsWith("data: ") -> line.substring(6)
+    line.startsWith("dataz: ") -> java.util.zip.InflaterInputStream(java.util.Base64.getDecoder().decode(line.substring(7)).inputStream()).bufferedReader().use { it.readText() }
+    else -> null
+}
+
+/** 没变的电脑不重发：任务、项目那行是个数字（上次的第几行），对话里没变的几项列在 same。照上次的补齐 */
+internal fun fillSame(data: JSONObject, list: JSONObject?, detail: JSONObject?) {
+    for (key in listOf("projects", "tasks")) {
+        val rows = data.optJSONArray(key) ?: continue
+        for (i in 0 until rows.length()) {
+            val n = rows.opt(i) as? Number ?: continue
+            rows.put(i, list?.optJSONArray(key)?.optJSONObject(n.toInt()) ?: throw java.io.IOException("列表对不上，正在重新同步"))
+        }
+    }
+    val d = data.optJSONObject("detail") ?: return
+    val same = d.optJSONArray("same") ?: return
+    for (i in 0 until same.length()) same.getString(i).let { k -> d.put(k, detail?.opt(k) ?: JSONObject.NULL) }
+    d.remove("same")
+}
+
 /** 连上时告诉电脑手机里已经有什么（一行 JSON），电脑只发不一样的 */
 internal fun haveHeader(list: SavedList?, task: SavedTask?): String {
     val have = JSONObject()

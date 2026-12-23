@@ -55,4 +55,19 @@ class StreamTest {
         assertNull(loginFingerprint("ade-login:v1:$ticket"))
         assertEquals("AAAA AAAA AAAA AAAA AAAA AAAA", safetyCode(fp))
     }
+
+    @org.junit.Test
+    fun unchangedPartsAreFilledFromLastTime() {
+        val list = org.json.JSONObject("""{"tasks":[{"id":"a"},{"id":"b"}]}""")
+        val old = org.json.JSONObject("""{"perm":"x","slash":["s"],"asking":null}""")
+        val z = java.io.ByteArrayOutputStream().also { o -> java.util.zip.DeflaterOutputStream(o).use { it.write("""{"tasks":[1,{"id":"c"}],"detail":{"perm":"y","same":["slash","asking"],"messages":[]}}""".toByteArray()) } }
+        val data = org.json.JSONObject(unpackLine("dataz: " + java.util.Base64.getEncoder().encodeToString(z.toByteArray()))!!)
+        fillSame(data, list, old)
+        org.junit.Assert.assertEquals("b", data.getJSONArray("tasks").getJSONObject(0).getString("id"))
+        org.junit.Assert.assertEquals("c", data.getJSONArray("tasks").getJSONObject(1).getString("id"))
+        val d = data.getJSONObject("detail")
+        org.junit.Assert.assertTrue(d.getString("perm") == "y" && d.getJSONArray("slash").length() == 1 && d.isNull("asking") && !d.has("same"))
+        org.junit.Assert.assertNull(unpackLine(": ping"))
+        org.junit.Assert.assertEquals("{}", unpackLine("data: {}"))
+    }
 }

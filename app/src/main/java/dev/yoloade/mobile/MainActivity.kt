@@ -694,7 +694,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                     },
                     loadImage = imageLoader
                 )
-                RanSteps(msg.ran, s::openDiff)
+                RanSteps(msg.ran, s::openDiff) { step, out -> s.copyStep(step, out, copyText) }
                 }
             }
             if (detail?.more == true) {
@@ -880,17 +880,18 @@ private fun SettingsRow(label: String, value: String, valueColor: Color = AdeDim
     }
 }
 
-/** 用量统计：几个大数字 + 一条折线（今天每小时 / 近 7 天每小时 / 全部每天）+ 按工具、按模型 */
+/** 用量统计：几个大数字 + 一条折线（今天每小时 / 近 14 天每天 / 全部每天）+ 按工具、按模型 */
 @Composable
 private fun StatsView(s: MobileState) {
     val st = s.stats
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("today" to "今天", "week" to "近 7 天", "all" to "全部").forEach { (k, l) ->
+        listOf("today" to "今天", "d14" to "近 14 天", "all" to "全部").forEach { (k, l) ->
             Text(l, Modifier.clip(RoundedCornerShape(8.dp)).background(if (s.statsRange == k) AdeBlue.copy(alpha = 0.18f) else AdeCard).clickable { s.statsRange = k }.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 13.sp, color = if (s.statsRange == k) AdeBlue else AdeDim)
         }
     }
     if (st == null) { Text(if (s.online) "在算…" else "连上电脑才看得到", color = AdeDim, fontSize = 13.sp); return }
-    val r = s.statsRange
+    // 电脑还是旧版时没有 14 天的合计，先用 7 天的
+    val r = if (s.statsRange == "d14" && st.optJSONObject("total")?.has("d14") != true) "week" else s.statsRange
     fun sum(o: org.json.JSONObject?): Long = if (o == null) 0 else o.optLong("input") + o.optLong("output") + o.optLong("cache_read") + o.optLong("cache_write")
     fun tok(n: Long): String = when { n >= 1_000_000_000 -> "%.1fB".format(n / 1e9); n >= 1_000_000 -> "%.1fM".format(n / 1e6); n >= 1000 -> "%.0fK".format(n / 1e3); else -> n.toString() }
     val t = st.optJSONObject("total")?.optJSONObject(r)
@@ -904,22 +905,32 @@ private fun StatsView(s: MobileState) {
         }
     }
     // 折线
-    val arr = when (r) { "today" -> st.optJSONArray("hours"); "week" -> st.optJSONArray("week_hours") ?: st.optJSONArray("days"); else -> st.optJSONArray("days") }
-    val pts = (0 until (arr?.length() ?: 0)).map { sum(arr!!.getJSONArray(it).optJSONObject(1)) }
+    val arr = if (r == "today") st.optJSONArray("hours") else st.optJSONArray("days")
+    val len = arr?.length() ?: 0
+    val days = when (r) { "today", "all" -> len; "week" -> 7; else -> 14 }
+    // 今天还没到的钟点不画线，横轴照样留满 24 小时
+    val rows = ((len - days).coerceAtLeast(0) until len).map { arr!!.getJSONArray(it) }
+    val pts = rows.filter { it.optLong(0) <= System.currentTimeMillis() }.map { sum(it.optJSONObject(1)) }
     if (pts.isNotEmpty()) {
         val max = (pts.maxOrNull() ?: 1L).coerceAtLeast(1L)
-        Text(when (r) { "today" -> "今天每小时"; "week" -> "最近 7 天（每小时）"; else -> "最近 30 天" } + " · 最高 ${tok(max)}", fontSize = 12.sp, color = AdeDim)
+        Text(when (r) { "today" -> "今天每小时"; "all" -> "最近 30 天（每天）"; else -> "最近 $days 天（每天）" } + " · 最高 ${tok(max)}", fontSize = 12.sp, color = AdeDim)
         val line = AdeBlue
         androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(140.dp).clip(RoundedCornerShape(10.dp)).background(AdeCard).padding(10.dp)) {
-            val w = size.width; val h = size.height; val n = pts.size
+            val w = size.width; val h = size.height; val n = rows.size
             val path = androidx.compose.ui.graphics.Path()
             pts.forEachIndexed { i, v ->
                 val x = if (n > 1) i * w / (n - 1) else w / 2; val y = h - (v.toFloat() / max) * h
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
-            val area = androidx.compose.ui.graphics.Path().apply { addPath(path); lineTo(w, h); lineTo(0f, h); close() }
+            val area = androidx.compose.ui.graphics.Path().apply { addPath(path); lineTo(if (n > 1) (pts.size - 1) * w / (n - 1) else w / 2, h); lineTo(0f, h); close() }
             drawPath(area, line.copy(alpha = 0.14f))
             drawPath(path, line, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+            pts.forEachIndexed { i, v -> drawCircle(line, 2.5.dp.toPx(), androidx.compose.ui.geometry.Offset(if (n > 1) i * w / (n - 1) else w / 2, h - (v.toFloat() / max) * h)) }
+        }
+        // 横轴：头、中、尾
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            val f = java.text.SimpleDateFormat(if (r == "today") "H点" else "M-d", java.util.Locale.CHINA)
+            listOf(0, rows.size / 2, rows.size - 1).distinct().forEach { Text(f.format(java.util.Date(rows[it].optLong(0))), fontSize = 11.sp, color = AdeDim) }
         }
     }
     // 按工具

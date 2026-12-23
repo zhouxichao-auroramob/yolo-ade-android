@@ -554,7 +554,7 @@ class Bridge(private val context: Context) {
                     var task = saved.task(id)
                     val have = haveHeader(list, task)
                     socket.getOutputStream().apply {
-                        val extra = (if (limit > 60) "X-ADE-Limit: $limit\r\n" else "") + "X-ADE-Have: $have\r\n"
+                        val extra = (if (limit > 60) "X-ADE-Limit: $limit\r\n" else "") + "X-ADE-Zip: 1\r\nX-ADE-Have: $have\r\n"
                         write("GET /events HTTP/1.1\r\nHost: desktop.local\r\nAccept: text/event-stream\r\nX-ADE-Task: $id\r\n$extra\r\n".toByteArray())
                         flush()
                     }
@@ -567,8 +567,8 @@ class Bridge(private val context: Context) {
                     var flushedAt = SystemClock.elapsedRealtime()
                     while (isActive) {
                         val line = reader.readLine() ?: throw IOException("电脑已断开")
-                        if (!line.startsWith("data: ")) continue
-                        val data = parse(line.substring(6))
+                        val data = parse(unpackLine(line) ?: continue)
+                        fillSame(data, list?.fields, task?.detail)
                         val marks = data.optJSONObject("hash")
                         val fields = JSONObject()
                         val hash = JSONObject()

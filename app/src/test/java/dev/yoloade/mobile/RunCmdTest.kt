@@ -21,6 +21,8 @@ class RunCmdTest {
         eq("for p in a; do echo \$p; done", RunCmd.block("for p in a; do\n  echo \$p\ndone", "bash"))
         eq("terraform apply -auto-approve", RunCmd.block("# 说明\nterraform apply -auto-approve", ""))
         eq("ls", RunCmd.block("ls", "sh"))
+        eq("export A=prod; aws iam x --name y", RunCmd.block("! export A=prod; aws iam x --name y", ""))
+        eq(null, RunCmd.block("!important", ""))
         listOf("cat <<EOF\nx\nEOF" to "bash", "{\"a\": 1}" to "", "select a from b -- x" to "", "Error: x -a failed" to "", "print(1)" to "python", "kubectl get pods -n <命名空间>" to "", "aws s3 ls\n结果 ok" to "").forEach { (c, l) -> eq(null, RunCmd.block(c, l)) }
     }
     @Test fun inline() {

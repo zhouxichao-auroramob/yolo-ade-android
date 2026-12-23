@@ -544,7 +544,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
 
     /** 用量统计（跟电脑上「用量」面板同一份） */
     var stats by mutableStateOf<org.json.JSONObject?>(null)
-    var statsRange by mutableStateOf("week")
+    var statsRange by mutableStateOf("d14")
     fun openStats() {
         panel = Panel.Stats
         if (!online) return
@@ -647,6 +647,19 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = runCatching { ask(body) }.getOrElse { org.json.JSONObject().put("err", "这次没读到，关掉再点一次") }
             if (diffPath == path) diff = r
+        }
+    }
+
+    /** 复制一步的命令 / 报错：手机上是截过的，向电脑要全文；要不到就复制看得见的这段，并说清楚 */
+    fun copyStep(step: LiveStep, out: Boolean, put: (String) -> Unit) {
+        val shown = if (out) step.out else step.cmd.ifBlank { step.text.removePrefix("运行 ") }
+        if (!shown.endsWith("…")) { put(shown); return }
+        val task = taskId
+        viewModelScope.launch {
+            val body = org.json.JSONObject().put("action", "step_text").put("id", task).put("step", step.id).put("out", out).put("shown", shown)
+            val full = if (online && step.id.isNotEmpty()) runCatching { ask(body).optString("text") }.getOrNull()?.takeIf { it.isNotEmpty() } else null
+            put(full ?: shown)
+            if (full == null) notice = "只复制到看得见的这段"
         }
     }
 

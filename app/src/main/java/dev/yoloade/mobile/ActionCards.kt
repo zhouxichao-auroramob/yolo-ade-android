@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -757,19 +758,30 @@ internal fun TodoCard(
 
 /** 命令原文：平时一行，点一下看全 */
 @Composable
-internal fun CommandText(cmd: String) {
+internal fun CommandText(cmd: String, onCopy: (() -> Unit)? = null) {
     if (cmd.isBlank()) return
     var all by remember(cmd) { mutableStateOf(false) }
-    Text(
-        "$ $cmd", fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = AdeDim.copy(alpha = 0.8f),
-        maxLines = if (all) 14 else 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth().clickable { all = !all }.padding(start = 12.dp, bottom = 2.dp)
-    )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "$ $cmd", fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = AdeDim.copy(alpha = 0.8f),
+            maxLines = if (all) 14 else 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).clickable { all = !all }.padding(start = 12.dp, bottom = 2.dp)
+        )
+        if (onCopy != null) CopyIcon("复制命令", onCopy)
+    }
+}
+
+/** 小复制图标：看着小，手指点的范围有 36dp */
+@Composable
+internal fun CopyIcon(label: String, onClick: () -> Unit) {
+    Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.ic_copy), label, Modifier.size(15.dp), tint = AdeDim)
+    }
 }
 
 /** 对话里：说完一段话以后做的步骤收成一行，点开看每一步和原命令 */
 @Composable
-internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Unit) {
+internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Unit, onCopy: (LiveStep, Boolean) -> Unit) {
     if (ran.isEmpty()) return
     val edits = remember(ran) { editsOf(ran) }
     var open by remember(ran.first().at) { mutableStateOf(false) }
@@ -796,13 +808,20 @@ internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Uni
                 fontSize = 11.5.sp, color = AdeDim.copy(alpha = 0.7f), maxLines = 1
             )
         }
-        if (open) ran.forEach { step ->
+        if (open) { ran.forEach { step ->
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(step.text, Modifier.weight(1f), fontSize = 12.sp, color = if (step.failed) AdeRed else AdeText.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (step.done > 0L) Text(formatDuration(maxOf(0L, (step.done - step.at) / 1000L)), Modifier.padding(start = 8.dp), fontSize = 11.sp, color = AdeDim)
+                if (step.cmd.isBlank() && step.text.startsWith("运行 ")) CopyIcon("复制命令") { onCopy(step, false) }
             }
-            CommandText(step.cmd)
-            if (step.out.isNotBlank()) Text(step.out, Modifier.padding(start = 12.dp, bottom = 4.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = AdeRed.copy(alpha = 0.85f), maxLines = 8, overflow = TextOverflow.Ellipsis)
+            CommandText(step.cmd) { onCopy(step, false) }
+            if (step.out.isNotBlank()) Row(Modifier.fillMaxWidth()) {
+                Text(step.out, Modifier.weight(1f).padding(start = 12.dp, bottom = 4.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp, color = AdeRed.copy(alpha = 0.85f), maxLines = 8, overflow = TextOverflow.Ellipsis)
+                CopyIcon("复制报错") { onCopy(step, true) }
+            }
+        }
+            // 步骤多时不用翻回去收
+            Text("收起 ↑", Modifier.align(Alignment.End).clip(RoundedCornerShape(6.dp)).clickable { open = false }.padding(horizontal = 10.dp, vertical = 8.dp), fontSize = 12.sp, color = AdeBlue)
         }
     }
 }
