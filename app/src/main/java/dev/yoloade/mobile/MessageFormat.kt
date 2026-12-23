@@ -128,12 +128,25 @@ fun extractSkillName(text: String): String {
     return dir.trimEnd('/').substringAfterLast('/').ifEmpty { "技能" }
 }
 
+/** 接口报错是 CLI 自己写的英文，换成一句中文；认不出的照原样 */
+fun apiErrorText(t: String): String {
+    val low = t.lowercase()
+    return when {
+        "stopped arriving" in low || "connection lost" in low -> "（回复到一半断了）"
+        "went to sleep" in low -> "（电脑睡着，回复断了）"
+        "internet" in low || "econn" in low || "enet" in low -> "（没连上网）"
+        "overloaded" in low || "529" in low -> "（模型那边太忙）"
+        else -> t
+    }
+}
+
 fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
     val cleaned = rawMessages.mapNotNull { m ->
         if (m.role == "user") {
             val own = ownWords(m.text)
             if (own.isEmpty()) null else m.copy(text = own)
-        } else m
+        } else if (m.role == "assistant" && m.text.startsWith("API Error: ")) m.copy(text = apiErrorText(m.text))
+        else m
     }
     val groups = mutableListOf<DisplayMessage>()
     cleaned.forEachIndexed { idx, m ->

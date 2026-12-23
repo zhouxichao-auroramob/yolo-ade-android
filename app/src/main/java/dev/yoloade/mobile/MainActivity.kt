@@ -1310,6 +1310,19 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         }
                         if (target.status == "busy") Text("它还在干活，等这一轮停下来再换（或者先打断）", fontSize = 12.sp, color = AdeAmber)
                     }
+                    val homes = s.overview.sortedProjects().filter { it.id != target.project }
+                    if (homes.isNotEmpty()) {
+                        var picking by remember(target.id) { mutableStateOf(false) }
+                        Box {
+                            OutlinedButton({ picking = true }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) {
+                                Text("移到其他项目")
+                                Icon(Icons.Default.ArrowDropDown, null)
+                            }
+                            DropdownMenu(picking, { picking = false }) {
+                                homes.forEach { p -> DropdownMenuItem(text = { Text(p.name) }, onClick = { picking = false; s.taskAction("move", target.id, p.id) }) }
+                            }
+                        }
+                    }
                     OutlinedButton({ s.taskAction("archive", target.id) }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) { Text("归档（电脑上还能找回）") }
                     if (!confirmRemove) {
                         TextButton({ confirmRemove = true }, modifier = Modifier.fillMaxWidth()) { Text("删掉这个任务…", color = AdeRed) }

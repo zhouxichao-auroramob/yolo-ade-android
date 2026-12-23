@@ -180,4 +180,11 @@ class TodoAndFormatTest {
         val rows = (parseMarkdownBlocks("- 规则：\n  - 只留授权的\n  - 没有包名列的\n- 测试：\n\n1. 甲\n   续行\n   - 子项\n\n2. 乙").filterIsInstance<MdBlock.ListBlock>()).map { b -> b.items.map { "${it.depth}${it.number ?: "-"}${it.text}" } }
         assertEquals(listOf(listOf("0-规则：", "1-只留授权的", "1-没有包名列的", "0-测试："), listOf("01甲\n续行", "1-子项", "02乙")), rows)
     }
+
+    @Test
+    fun api_errors_read_as_plain_chinese() {
+        assertEquals("（回复到一半断了）", apiErrorText("API Error: The response stopped arriving. The response above may be incomplete."))
+        assertEquals("（没连上网）", apiErrorText("API Error: No internet route — check your connection or VPN (ENETUNREACH)"))
+        assertEquals("API Error: something else", apiErrorText("API Error: something else"))
+    }
 }

@@ -458,6 +458,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         if (working || !online || id.isEmpty()) return
         launchAction {
             val body = org.json.JSONObject().put("action", action).put("id", id).put("requestId", UUID.randomUUID().toString()).put("text", text)
+            if (action == "move") body.put("project", text)
             if (spec != null) body.put(
                 "spec",
                 org.json.JSONObject().put("cli", spec.cli)
@@ -468,6 +469,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
             panel = null
             when (action) {
                 "rename" -> notice = "改好了"
+                "move" -> notice = "移过去了，对话都在，还在原来的目录里干活"
                 "archive" -> { notice = "归档了，电脑上还能找回"; openTask("") }
                 "remove" -> { notice = "删掉了"; openTask("") }
                 "switch_vendor" -> { notice = "换好了，新任务读了交接接着做"; openTask(r.optString("id")) }
@@ -643,7 +645,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     fun openDiff(path: String, steps: List<String>) {
         if (!online) { notice = "连上电脑才看得到改动"; return }
         diffPath = path; diff = null; panel = Panel.Diff
-        val body = org.json.JSONObject().put("action", "step_diff").put("id", taskId).put("steps", org.json.JSONArray(steps))
+        val body = org.json.JSONObject().put("action", "step_diff").put("id", taskId).put("path", path).put("steps", org.json.JSONArray(steps))
         viewModelScope.launch {
             val r = runCatching { ask(body) }.getOrElse { org.json.JSONObject().put("err", "这次没读到，关掉再点一次") }
             if (diffPath == path) diff = r

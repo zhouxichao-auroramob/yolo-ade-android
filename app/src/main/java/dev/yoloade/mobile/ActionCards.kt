@@ -852,9 +852,10 @@ internal fun DiffPanel(s: MobileState) {
     val files = r.optJSONArray("files")?.let { a -> List(a.length()) { a.getJSONObject(it) } }.orEmpty().filter { it.optString("path") == s.diffPath }
     val hunks = files.flatMap { f -> f.getJSONArray("hunks").let { a -> List(a.length()) { a.getJSONObject(it) } } }
     if (hunks.isEmpty()) {
-        Text(r.optString("err").ifBlank { if (files.any { it.optString("kind") == "deleted" }) "这个文件被删掉了" else "记录里没留下具体改了哪几行" }, fontSize = 13.sp, color = AdeDim)
+        Text(r.optString("err").ifBlank { if (files.any { it.optString("kind") == "deleted" }) "这个文件被删掉了" else "记录和 git 里都没找到具体改了哪几行" }, fontSize = 13.sp, color = AdeDim)
         return
     }
+    files.map { it.optString("from") }.firstOrNull { it.isNotEmpty() }?.let { Text("改动来自 $it", fontSize = 12.sp, color = AdeDim) }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(AdeCodeBg).horizontalScroll(rememberScrollState()).padding(vertical = 6.dp).width(IntrinsicSize.Max)) {
         hunks.forEachIndexed { i, h ->
             if (i > 0) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = AdeBorder)
