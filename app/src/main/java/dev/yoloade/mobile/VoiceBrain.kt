@@ -19,6 +19,11 @@ internal object VoiceText {
         return s.length
     }
     /** 整理好的 + 之后新说的。识别器回头改了前面一两个字也不退回原文，免得跳 */
+    /** 说到现在的字还接得上 [basis]（识别器回头改了前面几个字也算）：整理好的那份还能用 */
+    fun fits(raw: String, basis: String): Boolean {
+        val now = key(raw); val old = key(basis)
+        return now.startsWith(old) || old.takeLast(4).let { it.isNotEmpty() && now.indexOf(it, (old.length - 10).coerceAtLeast(0)) in 0..old.length + 6 }
+    }
     fun merge(raw: String, basis: String, clean: String): String {
         val now = key(raw); val old = key(basis); val tail = old.takeLast(4)
         var n = old.length
@@ -63,6 +68,10 @@ internal class VoiceBrain(
     private var live = true
     private var released = false
     private var edited = false
+    /** 按着的时候被系统打断了（来电、手势被抢走）：不是你松的手，字留着，不发 */
+    var broken = false
+    private val trace = StringBuilder()
+    fun log(t: String) { if (trace.length < 15_000) trace.append("  [%.1fs] %s\n".format((System.currentTimeMillis() - t0) / 1000.0, t)) }
     private var ended = false
     private var written = ""
     private val t0 = System.currentTimeMillis()
@@ -72,6 +81,7 @@ internal class VoiceBrain(
     private var busy = false
     private var pending: String? = null
     private var readRev = -1
+    private var readLen = 0
     private var fails = 0
     /** 最近一次判断：对应哪一版的字、发不发 */
     private var decided: Pair<Int, String>? = null
@@ -110,9 +120,11 @@ internal class VoiceBrain(
         lastWordAt = ts
         disarm()
         write()
+        // 一直说着没停：每多说十几个字就整理一次，边说边纠错
+        if (!busy && VoiceText.key(said).length - readLen >= 14) read("speaking")
         // 0.6 秒没新字：读一次
         pause?.cancel()
-        pause = scope.launch { delay(400); read("pause") }
+        pause = scope.launch { delay(if (voice.viaMac) 1400 else 400); read("pause") }
     }
 
     fun onSegment(@Suppress("UNUSED_PARAMETER") seg: String) {}
@@ -124,7 +136,9 @@ internal class VoiceBrain(
         write()
         live = false; released = true
         pause?.cancel()
+        log("交字 ${said.length} 字：${said.takeLast(200)}")
         if (said.isBlank()) { end(); return }
+        if (broken) { s.notice = "刚才被打断了，字留着，没发"; end(); return }
         // 停顿时已经读过、之后没再说新字：直接用那次的判断，不再等一轮
         val d = decided
         when {
@@ -134,18 +148,29 @@ internal class VoiceBrain(
         }
     }
 
+    /** 听写自己失败了：说过的字留着，不发 */
+    fun failed(msg: String) {
+        if (ended) return
+        log("失败：$msg")
+        end()
+        // 就写在麦克风旁边：底部弹的提示容易错过，看着像没反应
+        s.voiceHint = msg
+        scope.launch { kotlinx.coroutines.delay(6000); if (s.voiceHint == msg) s.voiceHint = "" }
+    }
+
     /** 上滑取消 */
     fun cancel() {
+        log("取消")
         disarm(); pause?.cancel(); ended = true; s.voiceHint = ""
         s.changeDraft(d0)
-        s.endVoiceSession()
+        s.endVoiceSession(trace.toString())
     }
 
     private fun end() {
         if (ended) return
         ended = true; disarm(); pause?.cancel()
         s.voiceHint = ""
-        s.endVoiceSession()
+        s.endVoiceSession(trace.toString())
     }
 
     private fun timeline(): String {
@@ -167,9 +192,11 @@ internal class VoiceBrain(
         val recent = s.detail?.messages.orEmpty().filter { it.role == "user" || it.role == "assistant" }.takeLast(4)
             .joinToString("\n") { "- ${it.role}: ${it.text.takeLast(600)}" }
         val project = s.overview.tasks.firstOrNull { it.id == tid }?.project
-        val tasks = s.overview.tasks.filter { it.parent.isBlank() && it.id != tid && it.project == project }.map { it.title }.take(30)
+        val tasks = s.overview.tasks.filter { it.parent.isBlank() && it.id != tid }.sortedByDescending { it.project == project }.map { it.title }.take(30)
         val caps = JSONObject()
-            .put("interrupt", true).put("terminal", false).put("people", true)
+            .put("interrupt", true).put("terminal", true)
+            .put("people", if (s.people.isEmpty()) false else JSONArray(s.people.map { it.name }))
+            .put("actions", JSONArray(doable().keys.map { JSONObject().put("id", it) }))
             .put("buttons", JSONArray(buttons.take(24).map { JSONObject().put("id", it).put("label", it) }))
             .put("tasks", JSONArray(tasks.map { JSONObject().put("id", it).put("name", it) }))
         return JSONObject()
@@ -188,7 +215,7 @@ internal class VoiceBrain(
         if (ended || edited || said.isBlank()) return
         if (busy) { pending = trigger; return }
         if (rev == readRev) return
-        busy = true; readRev = rev
+        busy = true; readRev = rev; readLen = VoiceText.key(said).length
         val snapRev = rev; val basis = said; val snapConsumed = consumed
         val c = ctx(trigger)
         scope.launch {
@@ -196,6 +223,11 @@ internal class VoiceBrain(
             busy = false
             if (ended) return@launch
             pending = null
+            if (res != null && trigger == "speaking" && !released) {
+                // 还在说：只拿它改好的字，不看指令、不判断发不发；停下来再读一次
+                clean(res, basis); readRev = -1; fails = 0
+                return@launch
+            }
             if (res != null) apply(res, snapRev, basis, snapConsumed)
             else if (++fails < 2) { readRev = -1; read(if (released) "release" else trigger); return@launch }
             else if (released) {
@@ -211,9 +243,18 @@ internal class VoiceBrain(
     private fun inNew(basis: String, from: Int, src: String?): Boolean =
         !src.isNullOrBlank() && VoiceText.key(src).let { it.isNotEmpty() && VoiceText.key(basis.substring(from.coerceAtMost(basis.length))).contains(it) }
 
+    /** 换上改好的字；要发给谁拿不准的，列出来让你点 */
+    private fun clean(res: JSONObject, basis: String) {
+        if (ended || edited || !res.has("clean") || !VoiceText.fits(said, basis)) return
+        clean = basis to res.optString("clean"); write()
+        val to = res.optJSONArray("to")
+        val bad = (0 until (to?.length() ?: 0)).mapNotNull { to?.optJSONObject(it) }.firstOrNull { it.optString("name").isEmpty() }
+        s.whoPick = bad?.let { b -> Triple(tid, b.optString("said"), b.optJSONArray("options")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty()) }
+    }
+
     private fun apply(res: JSONObject, snapRev: Int, basis: String, from: Int) {
         if (ended || edited) return
-        if (res.has("clean") && VoiceText.key(said).startsWith(VoiceText.key(basis))) { clean = basis to res.optString("clean"); write() }
+        clean(res, basis)
         val fresh = rev == snapRev
         val a = res.optJSONObject("act")
         if (a != null) { if (fresh && inNew(basis, from, a.optString("src"))) { consumed = basis.length; act(a) }; if (fresh) { decided = rev to "hold"; if (released) end() }; return }
@@ -221,8 +262,9 @@ internal class VoiceBrain(
         val send = res.optString("send")
         val v = if (send == "now" && !inNew(basis, from, res.optString("sendSrc"))) "slow" else send
         decided = rev to v
-        // 按住说话：说了「发了」马上发；别的松手才算说完
-        if (v == "now" || released) settle(v)
+        log("判断 $v，松手=$released")
+        // 还按着就是还在说，听着像「发了」也等松手：松手时直接用这次的判断，不用再等
+        if (released) settle(v)
     }
 
     private fun settle(send: String) {
@@ -233,16 +275,17 @@ internal class VoiceBrain(
                 // 圈每次都转满：判断花的时间不从里面扣，不然只闪一下就发了，来不及拦
                 arm(voiceRingMs(send)); if (armed == null) end()
             }
-            else -> { s.notice = "先不发，字留着"; end() }
+            else -> { if (s.whoPick == null) s.notice = "先不发，字留着"; end() }
         }
     }
 
     private fun sendNow() {
         val cur = s.drafts[tid].orEmpty().trim()
         if (cur.isEmpty()) { s.notice = "输入框是空的，没东西可发"; end(); return }
+        log("发出")
         voice.cancel(); live = false
         s.submit("send", tid, cur)
-        s.notice = "发了"
+        if (whoIn(cur).isEmpty()) s.notice = "发了"
         end()
     }
 
@@ -268,6 +311,25 @@ internal class VoiceBrain(
         }
     }
 
+    /** 这句是指令，不是要发的话：输入框回到说之前 */
+    private fun leave() { voice.cancel(); live = false; s.changeDraft(d0); s.voiceHint = ""; end() }
+
+    /** 说出来就能打开的 */
+    private fun doable(): Map<String, () -> Unit> = buildMap {
+        put("用量、额度统计") { s.openStats() }
+        put("这个任务的定时") { s.openScheds(tid) }
+        put("所有定时任务") { s.openScheds() }
+        put("上下文用了多少") { s.panel = Panel.Context }
+        put("换模型") { s.openModelPicker(ModelPickerMode.Task) }
+        s.overview.tasks.firstOrNull { it.id == tid && it.parent.isBlank() }?.let { t -> put("交叉评审") { s.openCrossReview(t) } }
+        put("暂存的话") { s.panel = Panel.Stash }
+        put("任务列表") { s.panel = Panel.Tasks }
+        put("改名、归档、换一家") { s.panel = Panel.TaskMenu }
+        put("加项目") { s.panel = Panel.NewProject }
+        put("CLI 版本") { s.panel = Panel.CliVersions }
+        put("使用说明") { s.openGuide() }
+    }
+
     private fun act(a: JSONObject) {
         val id = a.optString("id")
         when (a.optString("do")) {
@@ -284,12 +346,13 @@ internal class VoiceBrain(
                 else s.notice = "屏幕上没找到「${id.take(20)}」"
             }
             "mention" -> { clean = said to (clean?.second.orEmpty() + "@「$id」${a.optString("text")}"); write() }
-            "message" -> {
-                val to = id.ifBlank { a.optString("to") }
-                clean = said to (clean?.second.orEmpty() + "@@「$to」${a.optString("text")}"); write()
-                s.notice = "放进输入框了，说「发送」就发给 $to"
+            "open" -> {
+                val t = s.overview.tasks.firstOrNull { it.title == id }
+                if (t != null) { leave(); s.openTask(t.id) } else s.notice = "没找到任务「${id.take(20)}」"
             }
-            "open", "terminal" -> s.notice = "手机上不能这样做，去电脑上看"
+            "new" -> { leave(); s.projectId = s.overview.tasks.firstOrNull { it.id == tid }?.project ?: s.projectId; s.newPrompt = a.optString("text"); s.panel = Panel.New }
+            "terminal" -> { leave(); s.panel = Panel.Terminal }
+            "run" -> { val f = doable()[id]; if (f != null) { leave(); f() } else s.notice = "手机上没有「${id.take(20)}」" }
         }
     }
 }

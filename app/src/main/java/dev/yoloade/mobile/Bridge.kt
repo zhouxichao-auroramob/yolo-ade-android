@@ -45,7 +45,7 @@ data class Project(
     val order: Int = Int.MAX_VALUE
 )
 
-data class JobCmd(val cmd: String, val secs: Long)
+data class JobCmd(val cmd: String, val secs: Long, val pid: Long = 0, val service: Boolean = false, val who: String = "")
 
 data class Task(
     val id: String,
@@ -341,10 +341,13 @@ class Rejected(message: String) : IOException(message)
 
 data class Update(val device: String, val devices: Map<String, String>, val overview: Overview?, val detail: Detail?)
 
-fun loginTicket(contents: String): String? = Regex("ade-login:v[12]:([a-zA-Z0-9_-]{43})(?::[0-9a-f]{64})?").matchEntire(contents)?.groupValues?.get(1)
+fun loginTicket(contents: String): String? = Regex("ade-login:v[123]:([a-zA-Z0-9_-]{43})(?::[0-9a-f]{64})?(?::[0-9a-f]{32})?").matchEntire(contents)?.groupValues?.get(1)
 
 /** 扫码登录的二维码里带的电脑证书指纹（v2 才有） */
-fun loginFingerprint(contents: String): String? = Regex("ade-login:v2:[a-zA-Z0-9_-]{43}:([0-9a-f]{64})").matchEntire(contents)?.groupValues?.get(1)
+fun loginFingerprint(contents: String): String? = Regex("ade-login:v[23]:[a-zA-Z0-9_-]{43}:([0-9a-f]{64})(?::[0-9a-f]{32})?").matchEntire(contents)?.groupValues?.get(1)
+
+/** v3 二维码里电脑给的一次性密钥：连上那台电脑后交回去，它就认下这部手机（中转看不到） */
+fun loginSecret(contents: String): String? = Regex("ade-login:v3:[a-zA-Z0-9_-]{43}:[0-9a-f]{64}:([0-9a-f]{32})").matchEntire(contents)?.groupValues?.get(1)
 
 fun sha256Hex(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -373,7 +376,7 @@ class Bridge(private val context: Context) {
         private set
     private val cloudCert by lazy { context.resources.openRawResource(R.raw.cloud).use { it.readBytes() } }
 
-    private fun tls(socket: Socket, host: String, der: ByteArray): SSLSocket {
+    internal fun tls(socket: Socket, host: String, der: ByteArray, me: Boolean = false): SSLSocket {
         val certificate = CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
         val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null)
@@ -381,7 +384,7 @@ class Bridge(private val context: Context) {
         }
         val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         factory.init(trust)
-        val sockets = SSLContext.getInstance("TLS").apply { init(null, factory.trustManagers, null) }.socketFactory
+        val sockets = SSLContext.getInstance("TLS").apply { init(if (me) arrayOf(PhoneKey.manager) else null, factory.trustManagers, null) }.socketFactory
         val secure = sockets.createSocket(socket, host, 443, true) as SSLSocket
         secure.soTimeout = 12000
         secure.startHandshake()
@@ -532,7 +535,7 @@ class Bridge(private val context: Context) {
             // 第二层 TLS 直达 Mac。外层连接仅用于认证和分配同账号的在线电脑。
             val der = Base64.decode(data.getString("cert"), Base64.DEFAULT)
             checkPin(data.optString("device", device), der)
-            tls(outer, "desktop.local", der).use { block(data, it) }
+            tls(outer, "desktop.local", der, me = true).use { block(data, it) }
         }
     }
 
@@ -554,13 +557,16 @@ class Bridge(private val context: Context) {
                     var task = saved.task(id)
                     val have = haveHeader(list, task)
                     socket.getOutputStream().apply {
-                        val extra = (if (limit > 60) "X-ADE-Limit: $limit\r\n" else "") + "X-ADE-Zip: 1\r\nX-ADE-Have: $have\r\n"
+                        val extra = (if (limit > 60) "X-ADE-Limit: $limit\r\n" else "") + "X-ADE-Zip: 1\r\nX-ADE-Phone: ${PhoneKey.name}\r\nX-ADE-Have: $have\r\n"
                         write("GET /events HTTP/1.1\r\nHost: desktop.local\r\nAccept: text/event-stream\r\nX-ADE-Task: $id\r\n$extra\r\n".toByteArray())
                         flush()
                     }
                     val reader = socket.getInputStream().bufferedReader()
                     socket.soTimeout = 6500
-                    if (reader.readLine() != "HTTP/1.1 200 OK") throw IOException("订阅失败")
+                    val status = reader.readLine()
+                    // 电脑不让连（没允许这部手机）：说清楚怎么办
+                    if (status?.startsWith("{") == true) parse(status)
+                    if (status != "HTTP/1.1 200 OK") throw IOException("订阅失败")
                     while (reader.readLine()?.isNotEmpty() == true) { }
                     var current: Detail? = null
                     var first = true
@@ -635,7 +641,7 @@ class Bridge(private val context: Context) {
             val rawModel = row.string("model")
             val modelDisplay = rawModel.ifBlank { toolName(cli) }
             val jobCmds = row.optJSONArray("jobCmds")?.items { j ->
-                JobCmd(j.string("cmd"), j.optLong("secs", 0L))
+                JobCmd(j.string("cmd"), j.optLong("secs", 0L), j.optLong("pid", 0L), j.optBoolean("service", false), j.string("who"))
             }.orEmpty()
             val reportKind = row.optJSONObject("report")?.string("kind").orEmpty()
             Task(
@@ -838,6 +844,27 @@ class Bridge(private val context: Context) {
         bytes ?: throw IOException("连接中断")
     }
 
+    /** 刚扫的码：连上码里那台电脑，把一次性密钥交回去，它就认下这部手机。只交给证书跟二维码里一样的那台 */
+    suspend fun pair(macFp: String, secret: String) = withContext(Dispatchers.IO) {
+        for (d in devices().keys) {
+            val ok = runCatching {
+                var done = false
+                Socket().use { raw ->
+                    route(raw, d) { _, socket ->
+                        if (socket == null || sha256Hex(socket.session.peerCertificates.first().encoded) != macFp) return@route
+                        socket.send(JSONObject().put("action", "pair").put("secret", secret).put("phone", PhoneKey.name))
+                        parse(socket.getInputStream().bufferedReader().readLine())
+                        done = true
+                    }
+                }
+                done
+            }
+            if (ok.getOrNull() == true) return@withContext true
+            (ok.exceptionOrNull() as? Rejected)?.let { throw it }
+        }
+        false
+    }
+
     /** 要等电脑做一会儿的请求（录音转文字、改错字）：单独放宽等待时间 */
     suspend fun ask(device: String, body: JSONObject, waitMs: Int): JSONObject = withContext(Dispatchers.IO) {
         var result: JSONObject? = null
@@ -845,7 +872,7 @@ class Bridge(private val context: Context) {
             route(raw, device) { _, socket ->
                 if (socket == null) throw Rejected("电脑已离线，请稍后再试")
                 socket.soTimeout = waitMs
-                socket.send(body)
+                socket.send(body.put("phone", PhoneKey.name))
                 result = parse(socket.getInputStream().bufferedReader().readLine())
             }
         }
@@ -858,7 +885,7 @@ class Bridge(private val context: Context) {
         Socket().use { raw ->
             route(raw, device) { _, socket ->
                 if (socket == null) throw Rejected("电脑已离线，请稍后再试")
-                socket.send(body)
+                socket.send(body.put("phone", PhoneKey.name))
                 result = parse(socket.getInputStream().bufferedReader().readLine())
             }
         }
@@ -870,7 +897,7 @@ class Bridge(private val context: Context) {
         Socket().use { raw ->
             route(raw, device) { _, socket ->
                 if (socket == null) throw Rejected("电脑已离线，请稍后再试")
-                socket.send(body)
+                socket.send(body.put("phone", PhoneKey.name))
                 result = parse(socket.getInputStream().bufferedReader().readLine()).optString("id", "")
             }
         }

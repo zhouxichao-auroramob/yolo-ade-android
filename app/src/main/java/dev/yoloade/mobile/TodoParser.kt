@@ -79,7 +79,9 @@ data class ChoiceOption(
 data class TodoItem(
     val number: Int,
     val text: String,
-    val subs: List<String>
+    val subs: List<String>,
+    /** 上一版问的、答了还没发，新的一版里没有了：留一行在最后 */
+    val was: Boolean = false
 )
 
 data class TodoOption(
@@ -111,6 +113,10 @@ sealed class TodoCardModel {
 
 internal fun tagOf(text: String): String = TAG_RE.find(text)?.groupValues?.get(1)?.lowercase().orEmpty()
 internal fun untag(text: String): String = text.replaceFirst(TAG_RE, "")
+
+/** 末尾那句「回「1A …」或「1B …」」下面已经有按钮了，卡片里不再写一遍；整句就只有它时照样留着 */
+private val REPLY_TAIL = Regex("[，,;；\\s]*(?:请|可以|直接)?回复?\\s*「[^」]*」(?:\\s*(?:、|，|,|或者|或|/)?\\s*「[^」]*」)*\\s*[。.]?\\s*$")
+internal fun askOnly(text: String): String = untag(text).let { t -> t.replace(REPLY_TAIL, "").trimEnd().ifBlank { t } }
 
 internal fun todoSectionRange(text: String): Pair<Int, Int>? {
     val lines = text.split('\n')
@@ -346,7 +352,7 @@ fun buildTodoReply(
     val short: (String) -> String = { t -> if (t.length > 24) t.take(24) + "…" else t }
     // 选了、但该写的还没写：不算答完
     val keys = (picks.filter { (k, v) -> !needNote(v) || !notes[k].isNullOrBlank() }.keys + notes.filterValues { it.isNotBlank() }.keys).distinct()
-    if (keys.size == 1 && notes[keys[0]].isNullOrBlank() && ':' !in keys[0]) {
+    if (keys.size == 1 && notes[keys[0]].isNullOrBlank() && ':' !in keys[0] && items.getOrNull(keys[0].toIntOrNull() ?: -1)?.was != true) {
         val parts = keys[0].split('-')
         val i = parts[0].toIntOrNull()
         val j = parts.getOrNull(1)?.toIntOrNull()
@@ -381,6 +387,7 @@ fun buildTodoReply(
         val i = parts[0].toInt()
         val j = parts.getOrNull(1)?.toIntOrNull()
         val it = items[i]
+        if (it.was) return@mapNotNull "之前问的「${short(untag(it.text).lines().first().replace(REPLY_TAIL_RE, "").trim())}」：$v"
         if (Regex("^${it.number}(?!\\d)").containsMatchIn(v)) return@mapNotNull v
         if (items.size == 1 && j == null) return@mapNotNull v
         if (j == null) "第 ${it.number} 条：$v"

@@ -150,7 +150,7 @@ internal fun ConversationHeader(s: MobileState, task: Task, parent: Task, shownS
                 }
                 // 这个任务建过定时：写几个、下次几点
                 LaunchedEffect(task.id) { s.loadScheds() }
-                item("定时任务", s.scheds?.let { schedSummary(it, task.id, System.currentTimeMillis(), s.schedZone) } ?: "看、停、删") { s.openScheds() }
+                item("定时任务", s.scheds?.let { schedSummary(it, task.id, System.currentTimeMillis(), s.schedZone) } ?: "看、停、删") { s.openScheds(task.id) }
                 item("终端", if (task.terminal) "看它在电脑上的终端" else "终端没开着") { s.panel = Panel.Terminal }
                 item("用量", s.overview.usage.filter { it.windows.isNotEmpty() }.joinToString("  ") { "${brandShortName(it.cli)} ${it.peakPercent}%" }) { s.panel = Panel.Usage }
                 item(if (s.focusMode) "退出专注" else "专注", "只看对话") { s.focusMode = !s.focusMode }
@@ -359,11 +359,11 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         when (mode) {
             ModelPickerMode.Kid -> OutlinedButton(
-                onClick = { s.setKidSpec(task.id, null) },
+                onClick = { s.act("model/follow") { s.setKidSpec(task.id, null) } },
                 enabled = s.online && !s.working,
                 shape = AdeShape,
                 modifier = Modifier.weight(1f)
-            ) { Text("跟随主 agent", fontSize = 13.sp) }
+            ) { TapLabel(s.tap, "model/follow") { Text("跟随主 agent", fontSize = 13.sp) } }
 
             ModelPickerMode.ReviewSpec -> {
                 OutlinedButton(
@@ -379,23 +379,19 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
         Button(
             onClick = {
                 val spec = ModelSpec(selectedCli, selectedVariant, selectedEffort)
-                when (mode) {
+                if (mode == ModelPickerMode.CrossReview) { s.reviewDraftSpec = spec; s.panel = Panel.CrossReview } else s.act("model/ok") { when (mode) {
                     ModelPickerMode.Task -> s.setTaskModel(task.id, selectedVariant, selectedEffort)
                     ModelPickerMode.Kid -> s.setKidSpec(task.id, spec)
                     ModelPickerMode.ReviewSpec -> {
-                        if (s.detail?.reviewOff == true) s.setReviewOff(task.id, false)
                         s.setReviewSpec(task.id, spec)
                     }
-                    ModelPickerMode.CrossReview -> {
-                        s.reviewDraftSpec = spec
-                        s.panel = Panel.CrossReview
-                    }
-                }
+                    ModelPickerMode.CrossReview -> Unit
+                } }
             },
             enabled = s.online && !s.working,
             shape = AdeShape,
             modifier = Modifier.weight(1f)
-        ) { Text("确定", fontSize = 14.sp) }
+        ) { TapLabel(s.tap, "model/ok") { Text("确定", fontSize = 14.sp) } }
     }
 }
 
@@ -428,11 +424,11 @@ internal fun CrossReviewPanel(s: MobileState, task: Task) {
         }
     }
     Button(
-        onClick = { s.startCrossReview(task.id, spec, s.reviewFocus) },
+        onClick = { s.act("review/go") { s.startCrossReview(task.id, spec, s.reviewFocus) } },
         enabled = s.online && !s.working,
         shape = AdeShape,
         modifier = Modifier.fillMaxWidth().height(48.dp)
-    ) { Text("开始评审", fontSize = 15.sp) }
+    ) { TapLabel(s.tap, "review/go") { Text("开始评审", fontSize = 15.sp) } }
 }
 
 @Composable

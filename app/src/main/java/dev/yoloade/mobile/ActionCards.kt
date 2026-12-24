@@ -12,13 +12,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +96,8 @@ internal fun LiveActivityBar(
     detail: Detail?,
     children: List<Task>,
     expanded: Boolean,
+    tap: Tap,
+    onStopJob: (JobCmd) -> Unit,
     onToggleExpand: () -> Unit
 ) {
     val live = detail?.live
@@ -121,9 +127,16 @@ internal fun LiveActivityBar(
         "在等 ${busyKids.take(3).joinToString("、")}${if (busyKids.size > 3) " 等 ${busyKids.size} 个" else ""} 交回"
     } else ""
 
+    // 这一轮说完了、但还在等后台（本地服务不算）：别写「做完了」
+    val askers = jobs.map { it.who }.filter { it.isNotBlank() }.distinct().joinToString("、")
+    val stillOn = if (askers.isNotEmpty()) "在等 $askers 看完" else if (jobs.any { !it.service }) "这一轮说完了，后台命令还在跑" else ""
+
     val hasProblem = !live?.problem.isNullOrBlank()
+    // 你最后说的那句后面什么都没有、它也没在干活：不能写「做完了」
+    val unanswered = !busy && waitFor.isEmpty() && unanswered(detail?.messages.orEmpty(), nowMs)
     val headColor = when {
         hasProblem -> AdeRed
+        unanswered -> AdeAmber
         busy -> AdeBlue
         waitFor.isNotEmpty() -> AdeBlue
         task.attention.isNotBlank() -> AdeAmber
@@ -135,10 +148,13 @@ internal fun LiveActivityBar(
         live != null && live.started > 0L && ended > 0L -> when {
             waitFor.isNotEmpty() -> waitFor
             task.attention.isNotBlank() -> "这一轮停了，有事等你处理"
+            stillOn.isNotEmpty() -> stillOn
             live.interrupted -> "打断了，在等你说话"
+            unanswered -> UNANSWERED
             else -> "这一轮做完了"
         }
-        jobs.isNotEmpty() -> "这一轮说完了，后台命令还在跑"
+        unanswered -> UNANSWERED
+        stillOn.isNotEmpty() -> stillOn
         waitFor.isNotEmpty() -> waitFor
         task.attention.isNotBlank() -> "有事等你处理"
         else -> "在等你说话"
@@ -229,7 +245,7 @@ internal fun LiveActivityBar(
         if (open) jobs.forEach { first ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "后台在跑：",
+                    if (first.who.isNotBlank()) "${first.who} 在看：" else if (first.service) "本地服务：" else "后台在跑：",
                     fontSize = 11.5.sp,
                     color = AdeGreen,
                     fontWeight = FontWeight.Medium
@@ -245,8 +261,42 @@ internal fun LiveActivityBar(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(formatDuration(first.secs), fontSize = 11.sp, color = AdeDim)
+                // 停掉这一条，任务不受影响（旧版电脑不带编号，就不显示）
+                if (first.pid > 0) IconButton({ onStopJob(first) }, Modifier.size(34.dp), enabled = !tap.busy("job")) {
+                    if (tap.on("job/${first.pid}")) TapSpinner(tap, "job/${first.pid}")
+                    else Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.5.dp)).background(AdeRed).semantics { contentDescription = "停掉这条命令" })
+                }
             }
         }
+    }
+}
+
+/** 要你处理的卡片外框：标题那行一直在，点一下收成一行、再点展开（不是关掉）。
+ *  展开时最高占屏幕四成，里面自己滚，上面的对话始终看得到 */
+@Composable
+private fun CardFrame(title: String, brief: String, color: Color, folded: Boolean, onFold: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val most = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.4f).dp
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF172036))
+            .border(1.dp, color.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = if (folded) "展开" else "收起", onClick = onFold).padding(start = 12.dp, end = 8.dp).heightIn(min = 38.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, color = color, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(if (folded) brief.replace(Regex("\\s+"), " ") else "", Modifier.weight(1f).padding(horizontal = 8.dp), color = AdeText, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(if (folded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, if (folded) "展开" else "收起", tint = AdeDim, modifier = Modifier.size(22.dp))
+        }
+        if (!folded) Column(
+            Modifier.fillMaxWidth().heightIn(max = most).verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+            content = content
+        )
     }
 }
 
@@ -254,22 +304,16 @@ internal fun LiveActivityBar(
 internal fun TermMenuCard(
     menu: TermMenuPrompt,
     working: Boolean,
+    tap: Tap,
+    group: String,
+    folded: Boolean,
+    onFold: () -> Unit,
     onChoose: (String) -> Unit,
     onTermKey: (String) -> Unit
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF172036))
-            .border(1.dp, AdeAmber.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        val header = if (menu.fromRole.isNotBlank()) "「${menu.fromRole}」在问：${menu.title.ifBlank { "要你选一下" }}"
-        else "在问：${menu.title.ifBlank { "要你选一下" }}"
-        Text(header, color = AdeAmber, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    val ask = menu.title.ifBlank { "要你选一下" }
+    CardFrame(if (menu.fromRole.isNotBlank()) "「${menu.fromRole}」在问" else "在问你", ask, AdeAmber, folded, onFold) {
+        Text(ask, color = AdeText, fontSize = 13.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
         if (menu.detail.isNotEmpty()) {
             Text(
                 menu.detail.joinToString("\n"),
@@ -301,17 +345,18 @@ internal fun TermMenuCard(
             )
         }
         if (menu.options.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 menu.options.forEach { opt ->
                     OutlinedButton(
                         onClick = { onChoose(opt.key) },
-                        enabled = !working,
+                        enabled = !working && !tap.busy(group),
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, AdeBorder),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().dimIfOther(tap, group, opt.key),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Text(opt.shownLabel, color = AdeText, fontSize = 13.5.sp, modifier = Modifier.fillMaxWidth())
+                        Text(opt.shownLabel, color = AdeText, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+                        TapSpinner(tap, "$group/${opt.key}")
                     }
                 }
             }
@@ -319,16 +364,16 @@ internal fun TermMenuCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { onTermKey("enter") },
-                    enabled = !working,
+                    enabled = !working && !tap.busy(group),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
-                ) { Text("确认（回车）", fontSize = 13.sp) }
+                ) { TapLabel(tap, "$group/enter") { Text("确认（回车）", fontSize = 13.sp) } }
                 OutlinedButton(
                     onClick = { onTermKey("esc") },
-                    enabled = !working,
+                    enabled = !working && !tap.busy(group),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
-                ) { Text("取消（Esc）", fontSize = 13.sp) }
+                ) { TapLabel(tap, "$group/esc") { Text("取消（Esc）", fontSize = 13.sp) } }
             }
         }
     }
@@ -338,13 +383,19 @@ internal fun TermMenuCard(
 internal fun AskingCard(
     asking: AskingPrompt,
     working: Boolean,
+    tap: Tap,
+    group: String,
+    folded: Boolean,
+    onFold: () -> Unit,
     onAttach: AttachTo,
     onSubmit: (JSONArray) -> Unit
 ) {
-    val singlePick = remember(asking.tool) { mutableStateMapOf<Int, Int>() }
-    val multiPick = remember(asking.tool) { mutableStateMapOf<Int, Set<Int>>() }
-    val freeText = remember(asking.tool) { mutableStateMapOf<Int, String>() }
-    val atts = remember(asking.tool) { mutableStateListOf<String>() }
+    @Suppress("NAME_SHADOWING") val working = working || tap.busy(group)
+    val askDraft = remember(asking.tool) { AskDraft.of(asking.tool) }
+    val singlePick = askDraft.single
+    val multiPick = askDraft.multi
+    val freeText = askDraft.text
+    val atts = askDraft.atts
 
     val multiMode = asking.questions.size > 1 || asking.questions.any { it.multi || it.options.isEmpty() }
 
@@ -389,27 +440,15 @@ internal fun AskingCard(
         "在问你${if (multiMode) " ${asking.questions.size} 个问题" else ""}"
     }
 
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .heightIn(max = 320.dp)
-            .verticalScroll(rememberScrollState())
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF172036))
-            .border(1.dp, AdeBlue.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(header, color = AdeBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    CardFrame(header, asking.questions.firstOrNull()?.question.orEmpty(), AdeBlue, folded, onFold) {
         asking.questions.forEachIndexed { qi, q ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     if (multiMode) "${qi + 1}. ${q.question}" else q.question,
                     color = AdeText,
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
-                    lineHeight = 20.sp
+                    lineHeight = 19.sp
                 )
                 if (q.options.isEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -435,7 +474,7 @@ internal fun AskingCard(
                             color = if (selected) Color(0xFF243A68) else AdeCard,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, if (selected) AdeBlue else AdeBorder),
-                            modifier = Modifier.fillMaxWidth().clickable(enabled = !working) {
+                            modifier = Modifier.fillMaxWidth().alpha(if (tap.busy(group) && !selected) 0.38f else 1f).clickable(enabled = !working) {
                                 freeText.remove(qi)
                                 if (q.multi) {
                                     val cur = multiPick[qi].orEmpty().toMutableSet()
@@ -449,11 +488,14 @@ internal fun AskingCard(
                                 }
                             }
                         ) {
-                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text(opt.label, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                if (opt.description.isNotBlank()) {
-                                    Text(opt.description, color = AdeDim, fontSize = 12.sp, lineHeight = 17.sp)
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(opt.label, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    if (opt.description.isNotBlank()) {
+                                        Text(opt.description, color = AdeDim, fontSize = 12.sp, lineHeight = 16.sp)
+                                    }
                                 }
+                                if (selected && !multiMode) TapSpinner(tap, "$group/submit")
                             }
                         }
                     }
@@ -462,7 +504,7 @@ internal fun AskingCard(
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (multiMode) "已选 $doneCount / ${asking.questions.size}" else "点一个就发出去",
+                if (tap.busy(group)) "正在发给电脑…" else if (multiMode) "已选 $doneCount / ${asking.questions.size}" else "点一个就发出去",
                 color = AdeDim,
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f)
@@ -473,7 +515,7 @@ internal fun AskingCard(
                     enabled = !working && doneCount == asking.questions.size,
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                ) { Text("提交", fontSize = 13.sp) }
+                ) { TapLabel(tap, "$group/submit") { Text("提交", fontSize = 13.sp) } }
             }
         }
     }
@@ -508,30 +550,20 @@ internal fun TodoCard(
     working: Boolean,
     onSend: (String) -> Unit,
     onAttach: AttachTo,
-    onHide: (String) -> Unit
+    folded: Boolean,
+    onFold: () -> Unit
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .heightIn(max = 310.dp)
-            .verticalScroll(rememberScrollState())
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF172136))
-            .border(1.dp, AdeAmber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    val brief = when (model) {
+        is TodoCardModel.Choices -> model.options.joinToString("  ") { "${it.letter} ${it.title}" }
+        is TodoCardModel.Form -> model.items.firstOrNull()?.text?.let { askOnly(it).replace(Regex("[*`]"), "") }.orEmpty()
+    }
+    val title = when (model) {
+        is TodoCardModel.Choices -> "要你选"
+        is TodoCardModel.Form -> "要你做的" + if (model.items.size > 1) " ${model.items.size}" else ""
+    }
+    CardFrame(title, brief, AdeAmber, folded, onFold) {
         when (model) {
             is TodoCardModel.Choices -> {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("要你选", color = AdeAmber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(8.dp))
-                    Text("点一个就发出去，也可以直接在下面写", color = AdeDim, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onHide(model.key) }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, "收起", tint = AdeDim, modifier = Modifier.size(16.dp))
-                    }
-                }
                 model.options.forEach { opt ->
                     Surface(
                         color = AdeCard,
@@ -541,14 +573,14 @@ internal fun TodoCard(
                             onSend("选 ${opt.letter}：${opt.title}")
                         }
                     ) {
-                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.Top) {
+                        Row(Modifier.padding(horizontal = 9.dp, vertical = 7.dp), verticalAlignment = Alignment.Top) {
                             Box(
-                                Modifier.size(24.dp).background(AdeSubtle, CircleShape),
+                                Modifier.size(20.dp).background(AdeSubtle, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(opt.letter, color = AdeBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(opt.letter, color = AdeBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(opt.title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
@@ -563,7 +595,7 @@ internal fun TodoCard(
                                     }
                                 }
                                 if (opt.desc.isNotBlank()) {
-                                    Text(opt.desc, color = AdeDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                                    Text(opt.desc, color = AdeDim, fontSize = 12.sp, lineHeight = 16.sp)
                                 }
                             }
                         }
@@ -572,20 +604,22 @@ internal fun TodoCard(
             }
 
             is TodoCardModel.Form -> {
-                val picks = remember(model.key) { mutableStateMapOf<String, String>() }
-                val notes = remember(model.key) { mutableStateMapOf<String, String>() }
-                val atts = remember(model.key) { mutableStateListOf<String>() }
-                val expanded = remember(model.key) { mutableStateListOf<Int>() }
+                val draft = remember(model.key) { TodoDrafts.open(model, messages) }
+                val items = draft.items
+                val picks = draft.picks
+                val notes = draft.notes
+                val atts = draft.atts
+                val expanded = draft.expanded
 
                 // 检测是否只有一组纯按钮且没有输入框（点了直接发，与 Mac 对齐）
-                val controlGroups = remember(model.items, expanded.toList()) {
+                val controlGroups = remember(items, expanded.toList()) {
                     var btnGroups = 0
                     var hasInputs = false
-                    model.items.forEachIndexed { i, it ->
+                    items.forEachIndexed { i, it ->
                         val tag = tagOf(it.text)
                         val choice = tag == "单选" || tag == "choice"
-                        val qs = if (choice) emptyList() else it.subs.filter { q -> replyOpts(q) != null }
-                        val prev = if (qs.isEmpty()) earlierQs(it.text, messages) else null
+                        val qs = if (choice) emptyList() else it.subs.filter { q -> !it.was && replyOpts(q) != null }
+                        val prev = if (qs.isEmpty() && !it.was) earlierQs(it.text, messages) else null
                         val o = optsOf(it)
                         when {
                             prev != null -> {
@@ -600,19 +634,12 @@ internal fun TodoCard(
                             qs.isNotEmpty() -> {
                                 qs.forEach { q -> if (optsOf(q) != null) btnGroups++ else hasInputs = true }
                             }
-                            o == null && isNotice(it.text) -> Unit
+                            o == null && !it.was && isNotice(it.text) -> Unit
                             o != null -> btnGroups++
                             else -> hasInputs = true
                         }
                     }
                     btnGroups == 1 && !hasInputs
-                }
-
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("要你做的", color = AdeAmber, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onHide(model.key) }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, "收起", tint = AdeDim, modifier = Modifier.size(16.dp))
-                    }
                 }
 
                 @Composable
@@ -636,8 +663,8 @@ internal fun TodoCard(
                                         } else {
                                             picks[controlKey] = opt.value
                                             if (controlGroups && !needNote(opt.value)) {
-                                                val reply = buildTodoReply(model.items, picks, notes, messages)
-                                                if (reply.isNotBlank()) onSend(expandAll(reply, atts, keepMissing = false))
+                                                val reply = buildTodoReply(items, picks, notes, messages)
+                                                if (reply.isNotBlank()) { draft.sent = true; onSend(expandAll(reply, atts, keepMissing = false)) }
                                             }
                                         }
                                     }
@@ -667,38 +694,39 @@ internal fun TodoCard(
                     }
                 }
 
-                model.items.forEachIndexed { i, it ->
+                items.forEachIndexed { i, it ->
                     val tag = tagOf(it.text)
                     val choice = tag == "单选" || tag == "choice"
-                    val qs = if (choice) emptyList() else it.subs.filter { q -> replyOpts(q) != null }
-                    val prev = if (qs.isEmpty()) earlierQs(it.text, messages) else null
+                    val qs = if (choice) emptyList() else it.subs.filter { q -> !it.was && replyOpts(q) != null }
+                    val prev = if (qs.isEmpty() && !it.was) earlierQs(it.text, messages) else null
                     val isExpanded = prev != null && i in expanded
                     val opts = optsOf(it)
 
-                    Column(
+                    key(draft.uids[i]) { Column(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(AdeCard)
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Row(verticalAlignment = Alignment.Top) {
                             Box(
-                                Modifier.padding(top = 2.dp).size(20.dp).background(AdeSubtle, CircleShape),
+                                Modifier.padding(top = 1.dp).size(18.dp).background(AdeSubtle, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(it.number.toString(), color = AdeAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(if (it.was) "·" else it.number.toString(), color = AdeAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                buildInlineMarkdown(untag(it.text)),
+                                buildInlineMarkdown(if (opts != null) askOnly(it.text) else untag(it.text)),
                                 fontSize = 13.5.sp,
-                                lineHeight = 20.sp,
+                                lineHeight = 19.sp,
                                 color = AdeText,
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        if (it.was) Text("上一版问的，你答了还没发", color = AdeDim, fontSize = 12.sp, modifier = Modifier.padding(start = 28.dp))
                         when {
                             prev != null && !isExpanded -> {
                                 OutlinedButton(
@@ -725,10 +753,10 @@ internal fun TodoCard(
                                     }
                                 }
                             }
-                            opts == null && isNotice(it.text) -> Unit
+                            opts == null && !it.was && isNotice(it.text) -> Unit
                             else -> OptionControls("$i", opts, it.text)
                         }
-                    }
+                    } }
                 }
 
                 val selectedCount = (picks.filter { (k, v) -> !needNote(v) || !notes[k].isNullOrBlank() }.keys + notes.filterValues { it.isNotBlank() }.keys).distinct().size
@@ -742,8 +770,8 @@ internal fun TodoCard(
                         )
                         Button(
                             onClick = {
-                                val reply = buildTodoReply(model.items, picks, notes, messages)
-                                if (reply.isNotBlank()) onSend(expandAll(reply, atts, keepMissing = false))
+                                val reply = buildTodoReply(items, picks, notes, messages)
+                                if (reply.isNotBlank()) { draft.sent = true; onSend(expandAll(reply, atts, keepMissing = false)) }
                             },
                             enabled = !working && selectedCount > 0,
                             shape = RoundedCornerShape(10.dp),
@@ -838,6 +866,12 @@ internal fun editsOf(ran: List<LiveStep>): List<Pair<Edited, List<String>>> =
     }
 
 /** 正在做的那步本身就在跑的命令，不再当「后台」列一遍 */
+internal const val UNANSWERED = "你最后这句它还没回就停了，发「继续」让它接着"
+
+/** 最后一条是你说的、过了 20 秒还没有任何回应 */
+internal fun unanswered(messages: List<Line>, now: Long): Boolean =
+    messages.lastOrNull()?.let { it.role == "user" && !it.text.trimStart().startsWith("（ADE") && it.at > 0 && now - it.at > 20_000 } == true
+
 internal fun otherJobs(jobs: List<JobCmd>, running: List<LiveStep>): List<JobCmd> {
     val flat = { t: String -> t.removePrefix("运行 ").replace(Regex("\\s+"), "").take(50) }
     val doing = running.map { flat(it.cmd.ifBlank { it.text }) }.toSet()

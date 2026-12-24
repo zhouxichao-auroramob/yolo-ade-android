@@ -187,4 +187,36 @@ class TodoAndFormatTest {
         assertEquals("（没连上网）", apiErrorText("API Error: No internet route — check your connection or VPN (ENETUNREACH)"))
         assertEquals("API Error: something else", apiErrorText("API Error: something else"))
     }
+
+    @Test fun answersOnTheCardMoveToTheNextVersionOfTheQuestions() {
+        val task = mainTask.copy(id = "carry678")
+        val m1 = Line("assistant", "好。\n\n## 要你做的\n1. 群里这条可以发吗？回「1A 按最新稿发到群里」或「1B 改一下再发：{要改的地方}」\n2. 给小陈的私信可以发吗？回「2A 发给小陈」或「2B 先不发」\n3. 试点包用哪个？回「3A 用甲包」或「3B 先不定」", 1000L)
+        val d1 = TodoDrafts.open(extractTodoCard(task, listOf(m1), emptyList(), false) as TodoCardModel.Form, listOf(m1))
+        d1.picks["0"] = "1B 改一下再发：{要改的地方}"; d1.notes["0"] = "把第二段删掉"; d1.picks["2"] = "3A 用甲包"
+        // 新的一版：顺序变了，第 3 件没了
+        val m2 = Line("assistant", "评审回来了。\n\n## 要你做的\n1. 给小陈的私信可以发吗？回「1A 发给小陈」或「1B 先不发」\n2. 群里这条可以发吗？回「2A 按最新稿发到群里」或「2B 改一下再发：{要改的地方}」", 2000L)
+        val ms = listOf(m1, m2)
+        val d2 = TodoDrafts.open(extractTodoCard(task, ms, emptyList(), false) as TodoCardModel.Form, ms)
+        assertEquals(mapOf("1" to "2B 改一下再发：{要改的地方}", "2" to "3A 用甲包"), d2.picks.toMap())
+        assertEquals(mapOf("1" to "把第二段删掉"), d2.notes.toMap())
+        assertEquals(d1.uids[0], d2.uids[1])
+        assertEquals(d2.uids.size, d2.uids.toSet().size)
+        assertEquals("2B 改一下再发：把第二段删掉；之前问的「试点包用哪个？」：3A 用甲包", buildTodoReply(d2.items, d2.picks, d2.notes, ms))
+        // 又说了一句、没再列：卡片留着；你回过话了就不留
+        val m3 = ms + Line("assistant", "先去查别的。", 3000L)
+        assertEquals(d2.key, TodoDrafts.stay(task, m3, emptyList(), false)?.key)
+        assertNull(TodoDrafts.stay(task, m3 + Line("user", "好", 4000L) + Line("assistant", "收到。", 5000L), emptyList(), false))
+        // 发出去了，之后再问同样的：不带上次的答案
+        d2.sent = true
+        val m4 = m3 + Line("user", "好", 4000L) + Line("assistant", m2.text, 6000L)
+        assertFalse(TodoDrafts.open(extractTodoCard(task, m4, emptyList(), false) as TodoCardModel.Form, m4).hasContent())
+    }
+
+    @Test
+    fun cardDropsRepliesShownAsButtons() {
+        assertEquals("要不要发，建议发。", askOnly("要不要发，建议发。回「1A 发」或「1B 先不发」"))
+        assertEquals("选颜色。", askOnly("选颜色。回「2A 蓝」、「2B 绿」或「2C 别的：{颜色}」。"))
+        assertEquals("回「1A 发」", askOnly("回「1A 发」"))
+        assertEquals("把「登录」改成「进入」吗", askOnly("把「登录」改成「进入」吗"))
+    }
 }

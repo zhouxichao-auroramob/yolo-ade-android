@@ -172,10 +172,10 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
         Text(if (data.on) "停止" else "开始接待", fontSize = 12.5.sp, color = AdeBlue, modifier = Modifier.clickable(enabled = !s.working) { s.receptionAct("reception_on", task.id, on = !data.on) }.padding(6.dp))
     }
     SelectionContainer(Modifier.weight(1f)) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (rows.isEmpty() && todo.isEmpty()) item("empty") { Text(if (data == null) "在加载…" else "还没有消息", color = AdeDim, fontSize = 14.sp) }
             items(todo.filter { it.approval?.id !in gone }.asReversed(), key = { "t" + it.kind + it.id + it.why.hashCode() }) { t ->
-                Column(Modifier.fillMaxWidth().border(1.dp, if (t.kind == "fyi") AdeBorder else AdeAmber.copy(alpha = 0.6f), RoundedCornerShape(12.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Column(Modifier.fillMaxWidth().border(1.dp, if (t.kind == "fyi") AdeBorder else AdeAmber.copy(alpha = 0.6f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     val tag = when (t.kind) { "approve" -> "要你批"; "fyi" -> "告诉你一声"; else -> "要你定" }
                     Text(tag + if (t.who.isNotEmpty()) " · ${t.who}" else "", fontSize = 12.5.sp, color = if (t.kind == "fyi") AdeDim else AdeAmber)
                     Text(t.title, fontSize = 15.5.sp, lineHeight = 23.sp, fontWeight = if (t.kind == "fyi") FontWeight.Normal else FontWeight.Medium, color = AdeText)
@@ -187,23 +187,24 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
                             Pill("不同意", enabled = deciding == null) { deciding = t.approval to false }
                         } else Text("到消息里那张卡片上点同意或拒绝", fontSize = 12.5.sp, color = AdeDim)
                         "sent" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Pill("不用管", enabled = !s.working) { s.receptionAct("reception_answer", task.id, t.id) }
+                            Pill(if (s.tap.on("rc-" + t.id + "/")) "正在提交…" else "不用管", enabled = !s.working) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
                             Text("已经转到消息里了，去那边选，选完这里会收起", fontSize = 12.5.sp, color = AdeDim)
                         }
-                        "fyi" -> Pill("知道了", enabled = !s.working) { s.receptionAct("reception_answer", task.id, t.id) }
+                        "fyi" -> Pill(if (s.tap.on("rc-" + t.id + "/")) "正在提交…" else "知道了", enabled = !s.working) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
                         else -> {
                             t.options.forEachIndexed { i, (label, effect) ->
-                                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).border(1.dp, AdeBorder, RoundedCornerShape(9.dp)).clickable(enabled = !s.working) { s.receptionAct("reception_answer", task.id, t.id, label) }.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).border(1.dp, AdeBorder, RoundedCornerShape(9.dp)).dimIfOther(s.tap, "rc-" + t.id, label).clickable(enabled = !s.working) { s.act("rc-" + t.id + "/" + label) { s.receptionAct("reception_answer", task.id, t.id, label) } }.padding(horizontal = 13.dp, vertical = 10.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = AdeText)
                                         if (i == 0 && effect.isNotEmpty()) Text("推荐", fontSize = 11.5.sp, color = AdeBlue)
+                                        TapSpinner(s.tap, "rc-" + t.id + "/" + label)
                                     }
                                     if (effect.isNotEmpty()) Text(effect, fontSize = 13.sp, lineHeight = 19.sp, color = AdeDim)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Pill("自己写") { target = Triple("ask", t.id, t.title.take(24)); picking = false }
-                                Pill("不用管", enabled = !s.working) { s.receptionAct("reception_answer", task.id, t.id) }
+                                Pill(if (s.tap.on("rc-" + t.id + "/")) "正在提交…" else "不用管", enabled = !s.working) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
                             }
                         }
                     }
@@ -274,13 +275,13 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
                 textStyle = TextStyle(color = AdeText, fontSize = 15.5.sp, lineHeight = 22.sp), cursorBrush = SolidColor(AdeBlue),
                 decorationBox = { inner -> Box { if (draft.isEmpty()) Text("写要说的话，@@ 选人", color = AdeDim, fontSize = 15.5.sp); inner() } })
             DictateButton(s, task.id, voice) { voiceCancel = it }
-            Pill("发送", primary = true, enabled = s.online && !s.working && draft.isNotBlank()) {
+            Pill(if (s.tap.on("rc/send")) "正在发…" else "发送", primary = true, enabled = s.online && !s.working && draft.isNotBlank()) {
                 val t = target
                 when {
-                    t != null -> s.receptionAct(if (t.first == "ask") "reception_answer" else "reception_reply", task.id, t.second, draft.trim(), clear = true) { target = null }
+                    t != null -> s.act("rc/send") { s.receptionAct(if (t.first == "ask") "reception_answer" else "reception_reply", task.id, t.second, draft.trim(), clear = true) { target = null } }
                     to.isEmpty() -> { picking = true; s.notice = "先选发给谁" }
                     // 有人没发到：发到了的先去掉，再点一次不会重发
-                    else -> s.receptionSend(task.id, to.map { it.name }, draft.trim()) { n -> to.removeAll { it.name == n } }
+                    else -> s.act("rc/send") { s.receptionSend(task.id, to.map { it.name }, draft.trim()) { n -> to.removeAll { it.name == n } } }
                 }
             }
         }

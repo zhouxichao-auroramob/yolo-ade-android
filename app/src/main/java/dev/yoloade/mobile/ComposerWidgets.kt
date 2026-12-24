@@ -130,7 +130,7 @@ internal fun DictateButton(s: MobileState, id: String, voice: VoiceInput, onCanc
                 voice.start(
                     onFinal = { t -> if (t.isNotBlank()) { put(t); s.polishVoice(id, t) } },
                     onError = { msg -> s.notice = msg },
-                    toText = { bytes -> s.transcribe(id, bytes) },
+                    toText = { bytes -> s.transcribe(id, bytes) }, macReady = s.online,
                     onLive = { t -> put(t) },
                     onSegment = { }
                 )
@@ -242,11 +242,22 @@ internal fun ConversationComposer(
                             .background(if (isSug) AdeBlue.copy(alpha = 0.14f) else Color(0xFF182337))
                             .combinedClickable(
                                 enabled = s.online && !s.working,
-                                onClick = { s.changeDraft(q) },
-                                onLongClick = { s.sendFixed(task.id, q) }
+                                // 点了就发；想先改一下的长按
+                                onClick = { s.sendFixed(task.id, q) },
+                                onLongClick = { s.changeDraft(q) }
                             )
                             .padding(horizontal = 11.dp, vertical = 6.dp)
                     )
+                }
+            }
+        }
+
+        // 说的名字对不上一个人：点一个
+        s.whoPick?.takeIf { it.first == task.id && draft.contains("@@「${it.second}」") }?.let { (_, said, list) ->
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(if (list.isEmpty()) "通讯录里没找到「$said」" else "发给哪一位？", Modifier.padding(vertical = 7.dp), color = AdeDim, fontSize = 13.sp)
+                list.forEach { n ->
+                    Text(n, Modifier.clip(RoundedCornerShape(999.dp)).background(AdeBlue.copy(alpha = 0.14f)).clickable { s.changeDraft(draft.replace("@@「$said」", "@@「$n」")); s.whoPick = null }.padding(horizontal = 14.dp, vertical = 7.dp), color = AdeBlue, fontSize = 13.5.sp)
                 }
             }
         }
@@ -269,7 +280,8 @@ internal fun ConversationComposer(
                     drawArc(AdeBlue, -90f, 360f * left, false, style = st)
                 }
                 Spacer(Modifier.width(10.dp))
-                Text("说完了？转完一圈就发 · 点这里不发", color = AdeText, fontSize = 13.sp)
+                val to = whoIn(draft)
+                Text(if (to.isEmpty()) "说完了？转完一圈就发 · 点这里不发" else "发给 ${to.joinToString("、")} · 点这里不发", color = AdeText, fontSize = 13.sp)
             }
         }
 
@@ -329,17 +341,20 @@ internal fun ConversationComposer(
                                 }.orEmpty())
                                 val brain = VoiceBrain(s, tid, voiceScope, voice, opts.distinct())
                                 var segmented = false
+                                voice.log = brain::log
                                 s.warmVoice(tid)
                                 voice.start(
                                     onFinal = { t -> brain.onFinal(t, segmented) },
-                                    onError = { msg -> s.notice = msg },
-                                    toText = { bytes -> s.transcribe(tid, bytes) },
+                                    onError = { msg -> brain.failed(msg) },
+                                    toText = { bytes -> s.transcribe(tid, bytes) }, macReady = s.online,
                                     onLive = { t -> brain.onLive(t) },
                                     onSegment = { seg -> segmented = true; brain.onSegment(seg) }
                                 )
                                 while (true) {
                                     val ev = awaitPointerEvent()
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } 
+                                    // 系统把手势收走时也会来一个「抬起」，但已经被标成处理过：那不是你松手
+                                    if (ch == null || (!ch.pressed && ch.isConsumed)) { brain.broken = true; brain.log("手势被系统收走"); break }
                                     voiceCancel = down.position.y - ch.position.y > cancelPx
                                     ch.consume()
                                     if (!ch.pressed) break
@@ -617,7 +632,7 @@ internal fun VoiceCapsule(text: String, level: Float, cancelling: Boolean) {
             }
         }
         Spacer(Modifier.width(10.dp))
-        Text(text.ifBlank { if (cancelling) "松手就不要这次说的" else "在听…字直接写进输入框，上滑取消" }.takeLast(40), color = AdeText, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Clip, modifier = Modifier.weight(1f))
+        Text(text.ifBlank { if (cancelling) "松手就不要这次说的" else "在听…" }.takeLast(40), color = AdeText, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Clip, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
         Text(if (cancelling) "松手取消" else "松手结束 · 上滑取消", color = if (cancelling) AdeRed else AdeDim, fontSize = 11.5.sp, maxLines = 1)
     }

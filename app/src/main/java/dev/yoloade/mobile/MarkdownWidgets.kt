@@ -192,21 +192,21 @@ internal fun MarkdownContent(
     modifier: Modifier = Modifier
 ) {
     val blocks = remember(text) { parseMarkdownBlocks(text) }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEach { block ->
             when (block) {
                 is MdBlock.Heading -> {
                     val size = when {
-                        block.level <= 2 -> 17.sp
-                        block.level == 3 -> 16.sp
-                        else -> 15.sp
+                        block.level <= 2 -> 16.sp
+                        block.level == 3 -> 15.sp
+                        else -> 14.5.sp
                     }
                     Text(
                         text = buildInlineMarkdown(block.text),
                         fontSize = size,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
-                        lineHeight = (size.value + 7).sp,
+                        lineHeight = (size.value + 6).sp,
                         modifier = Modifier.padding(top = 2.dp)
                     )
                 }
@@ -214,8 +214,8 @@ internal fun MarkdownContent(
                 is MdBlock.Paragraph -> {
                     Text(
                         text = buildInlineMarkdown(block.lines.joinToString("\n")),
-                        fontSize = 15.sp,
-                        lineHeight = 24.sp,
+                        fontSize = 14.5.sp,
+                        lineHeight = 21.sp,
                         color = Color(0xFFE2E8F0)
                     )
                 }
@@ -279,7 +279,7 @@ internal fun MarkdownContent(
                 }
 
                 is MdBlock.ListBlock -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         block.items.forEach { item ->
                             Row(Modifier.fillMaxWidth().padding(start = (18 * item.depth.coerceAtMost(4)).dp), verticalAlignment = Alignment.Top) {
                                 if (item.number == null) Text(if (item.depth % 2 == 0) "•" else "◦", color = AdeBlue, fontSize = 15.sp, modifier = Modifier.width(16.dp))
@@ -292,8 +292,8 @@ internal fun MarkdownContent(
                                 )
                                 Text(
                                     text = buildInlineMarkdown(item.text),
-                                    fontSize = 15.sp,
-                                    lineHeight = 22.sp,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 20.sp,
                                     color = AdeText,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -537,18 +537,18 @@ internal fun MessageBubble(
                 // 你的话：浅一点的蓝气泡；它的回复：不套卡片，直接排在页面上（读起来像文档）
                 Box(
                     if (mine) Modifier
-                        .padding(top = 5.dp)
+                        .padding(top = 3.dp)
                         .widthIn(max = 560.dp)
                         .clip(RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp))
                         .background(Color(0xFF1F3257))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                    else Modifier.padding(top = 6.dp).fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                    else Modifier.padding(top = 3.dp).fillMaxWidth()
                 ) {
                     if (mine) {
                         Text(
                             text = withMentionMarks(buildInlineMarkdown(displayText)),
-                            fontSize = 15.sp,
-                            lineHeight = 23.sp,
+                            fontSize = 14.5.sp,
+                            lineHeight = 21.sp,
                             color = AdeText
                         )
                     } else {

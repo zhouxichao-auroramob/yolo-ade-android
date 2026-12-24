@@ -632,6 +632,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     val displayMessages = remember(messages) { groupMessages(messages) }
     val todoCard = remember(task.id, task.status, task.parent, messages, s.hiddenTodos.toList(), s.sendingTask) {
         extractTodoCard(task, messages, s.hiddenTodos, s.sendingTask == task.id)
+            ?: TodoDrafts.stay(task, messages, s.hiddenTodos, s.sendingTask == task.id)
     }
     val hasActiveMenuCard = detail?.asking != null || detail?.termMenu != null
     val showTodoCard = todoCard != null && !hasActiveMenuCard
@@ -651,8 +652,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
             Modifier.fillMaxSize(),
             state = scroll,
             reverseLayout = true,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
             if (displayMessages.isEmpty()) {
                 item("empty") {
@@ -687,7 +688,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                 MessageBubble(
                     msg = msg,
                     task = task,
-                    foldTodo = showTodoCard && msg.id == lastAssistantId,
+                    // 卡片收着的时候，原文照样在对话里看得到
+                    foldTodo = showTodoCard && todoCard?.key !in s.foldedCards && msg.id == lastAssistantId,
                     onCopy = copyText,
                     onOpenShortId = { shortId ->
                         s.overview.tasks.find { it.id.startsWith(shortId) }?.let { s.openTask(it.id) }
@@ -727,6 +729,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
             detail = detail,
             children = roles,
             expanded = task.id in s.feedExpanded,
+            tap = s.tap,
+            onStopJob = { s.stopJob(task.id, it.pid) },
             onToggleExpand = { s.toggleFeedExpanded(task.id) }
         )
     }
@@ -759,14 +763,22 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
         detail?.asking != null -> AskingCard(
             asking = detail.asking,
             working = s.working,
+            tap = s.tap,
+            group = Tap.CARD + detail.asking.tool,
+            folded = detail.asking.tool in s.foldedCards,
+            onFold = { s.foldCard(detail.asking.tool) },
             onAttach = { uri, put -> s.attachMedia(task.id, uri, put) },
-            onSubmit = { answers -> s.answerQuestion(detail.asking.targetId, detail.asking.tool, answers) }
+            onSubmit = { answers -> s.act(Tap.CARD + detail.asking.tool + "/submit") { s.answerQuestion(detail.asking.targetId, detail.asking.tool, answers) } }
         )
         detail?.termMenu != null -> TermMenuCard(
             menu = detail.termMenu,
             working = s.working,
-            onChoose = { key -> s.chooseMenu(detail.termMenu.targetId, key, detail.termMenu.question) },
-            onTermKey = { keyName -> s.sendTermKey(detail.termMenu.targetId, keyName) }
+            tap = s.tap,
+            group = menuGroup(detail.termMenu),
+            folded = menuGroup(detail.termMenu) in s.foldedCards,
+            onFold = { s.foldCard(menuGroup(detail.termMenu)) },
+            onChoose = { key -> s.act(menuGroup(detail.termMenu) + "/" + key) { s.chooseMenu(detail.termMenu.targetId, key, detail.termMenu.question) } },
+            onTermKey = { keyName -> s.act(menuGroup(detail.termMenu) + "/" + keyName) { s.sendTermKey(detail.termMenu.targetId, keyName) } }
         )
         detail?.menu == true -> Warning(stringResource(R.string.confirm_on_desktop))
     }
@@ -779,7 +791,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
             working = s.working,
             onSend = { reply -> s.sendFixed(task.id, reply) },
             onAttach = { uri, put -> s.attachMedia(task.id, uri, put) },
-            onHide = s::hideTodo
+            folded = todoCard.key in s.foldedCards,
+            onFold = { s.foldCard(todoCard.key) }
         )
     }
 
@@ -819,7 +832,7 @@ private fun Settings(s: MobileState) {
             }
             if (s.devices.isEmpty()) SettingsRow(stringResource(R.string.waiting_desktop), "")
             val fp = s.pinnedFingerprint()
-            if (fp.isNotEmpty()) SettingsRow("安全码", safetyCode(fp), mono = true, sub = "跟电脑「多设备」里的一样才是你的电脑", action = "重新信任" to { s.retrust() })
+            if (fp.isNotEmpty()) SettingsRow("安全码", pairCode(fp, PhoneKey.fingerprint()), mono = true, sub = "跟电脑「多设备」里这部手机的安全码一样，才说明中间没人冒充", action = "重新信任" to { s.retrust() })
         }
         if (s.devices.size > 1 && (s.drafts.values.any { it.isNotBlank() } || s.newPrompt.isNotBlank())) {
             Text(stringResource(R.string.switch_warning), color = AdeAmber, fontSize = 12.sp)
@@ -1053,8 +1066,8 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         var pname by remember(proj.id) { mutableStateOf(proj.name) }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(pname, { pname = it }, label = { Text("项目名") }, singleLine = true, modifier = Modifier.weight(1f))
-                            TextButton({ s.renameProject(proj.id, pname.trim()) }, enabled = s.online && !s.working && pname.isNotBlank() && pname.trim() != proj.name) { Text("改名") }
-                            TextButton({ s.setPin("project", proj.id, proj.pinned == 0L) }, enabled = s.online && !s.working) { Text(if (proj.pinned != 0L) "取消置顶" else "置顶") }
+                            TextButton({ s.act("btn/renameProject") { s.renameProject(proj.id, pname.trim()) } }, enabled = s.online && !s.working && pname.isNotBlank() && pname.trim() != proj.name) { TapLabel(s.tap, "btn/renameProject") { Text("改名") } }
+                            TextButton({ s.act("btn/setPin-project") { s.setPin("project", proj.id, proj.pinned == 0L) } }, enabled = s.online && !s.working) { TapLabel(s.tap, "btn/setPin-project") { Text(if (proj.pinned != 0L) "取消置顶" else "置顶") } }
                             TextButton({ s.panel = Panel.Order }, enabled = s.online) { Text("排序") }
                         }
                     }
@@ -1114,11 +1127,11 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     )
                     Text(stringResource(R.string.task_permission), color = AdeDim, fontSize = 13.sp)
                     Button(
-                        { p?.let { s.submit("create", it.id, s.newPrompt) } },
-                        enabled = s.online && !s.working && p != null && s.newPrompt.isNotBlank(),
+                        { p?.let { s.act("btn/create") { s.submit("create", it.id, s.newPrompt) } } },
+                        enabled = !s.working && p != null && s.newPrompt.isNotBlank(),
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = AdeShape
-                    ) { Text(stringResource(R.string.start_task)) }
+                    ) { TapLabel(s.tap, "btn/create") { Text(stringResource(R.string.start_task)) } }
                 }
 
                 Panel.Perm -> {
@@ -1131,8 +1144,8 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                             color = if (selected) Color(0xFF21345B) else AdeCard,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, if (selected) AdeBlue else AdeBorder),
-                            modifier = Modifier.fillMaxWidth().clickable(enabled = s.online && !s.working) {
-                                s.setPerm(task.id, opt.id)
+                            modifier = Modifier.fillMaxWidth().dimIfOther(s.tap, "perm", opt.id).clickable(enabled = s.online && !s.working) {
+                                s.act("perm/" + opt.id) { s.setPerm(task.id, opt.id) }
                             }
                         ) {
                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1140,7 +1153,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                                     Text(opt.label, fontWeight = FontWeight.SemiBold, color = AdeText, fontSize = 15.sp)
                                     Text(opt.desc, color = AdeDim, fontSize = 12.5.sp)
                                 }
-                                if (selected) Icon(Icons.Default.Check, null, tint = AdeBlue)
+                                if (s.tap.busy("perm")) TapSpinner(s.tap, "perm/" + opt.id) else if (selected) Icon(Icons.Default.Check, null, tint = AdeBlue)
                             }
                         }
                     }
@@ -1278,7 +1291,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                             if (!confirm) OutlinedButton({ confirm = true }, enabled = s.online && !s.working) { Text("用掉一次免费重置…") }
                             else {
                                 Text("Codex 的周额度会清零重来，这次机会用了就没了。", fontSize = 12.5.sp, color = AdeAmber)
-                                Button({ s.useCodexReset(credits.getJSONObject(0).optString("id")); confirm = false }, enabled = s.online && !s.working) { Text("确定重置") }
+                                Button({ s.act("btn/useCodexReset") { s.useCodexReset(credits.getJSONObject(0).optString("id")); confirm = false } }, enabled = s.online && !s.working) { TapLabel(s.tap, "btn/useCodexReset") { Text("确定重置") } }
                             }
                         }
                     }
@@ -1292,21 +1305,21 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     val target = s.parent ?: return@Column
                     var name by remember(target.id) { mutableStateOf(target.title) }
                     var confirmRemove by remember(target.id) { mutableStateOf(false) }
-                    OutlinedButton({ s.setPin("task", target.id, target.pinned == 0L) }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (target.pinned != 0L) "取消置顶" else "置顶")
+                    OutlinedButton({ s.act("btn/pin") { s.setPin("task", target.id, target.pinned == 0L) } }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) {
+                        TapLabel(s.tap, "btn/pin") { Text(if (target.pinned != 0L) "取消置顶" else "置顶") }
                     }
                     Text("改名", fontSize = 13.sp, color = AdeDim)
                     OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Button({ s.taskAction("rename", target.id, name.trim()) }, enabled = s.online && !s.working && name.isNotBlank() && name.trim() != target.title, modifier = Modifier.fillMaxWidth()) { Text("保存名字") }
+                    Button({ s.act("btn/taskAction-rename") { s.taskAction("rename", target.id, name.trim()) } }, enabled = s.online && !s.working && name.isNotBlank() && name.trim() != target.title, modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-rename") { Text("保存名字") } }
                     val others = s.overview.models.filter { it.cli != target.cli }
                     if (others.isNotEmpty()) {
                         Text("换一家接着做（额度用完、想换个模型时）：停下这个任务，新开一个读交接接着做，这个归档", fontSize = 13.sp, color = AdeDim)
                         others.forEach { m ->
                             OutlinedButton(
-                                { s.taskAction("switch_vendor", target.id, spec = ModelSpec(m.cli, m.defaultVariant, m.defaultEffort)) },
+                                { s.act("task/vendor-" + m.cli) { s.taskAction("switch_vendor", target.id, spec = ModelSpec(m.cli, m.defaultVariant, m.defaultEffort)) } },
                                 enabled = s.online && !s.working && target.status != "busy",
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("换成 ${m.name} 接着做") }
+                            ) { TapLabel(s.tap, "task/vendor-" + m.cli) { Text("换成 ${m.name} 接着做") } }
                         }
                         if (target.status == "busy") Text("它还在干活，等这一轮停下来再换（或者先打断）", fontSize = 12.sp, color = AdeAmber)
                     }
@@ -1315,20 +1328,20 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         var picking by remember(target.id) { mutableStateOf(false) }
                         Box {
                             OutlinedButton({ picking = true }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) {
-                                Text("移到其他项目")
-                                Icon(Icons.Default.ArrowDropDown, null)
+                                TapLabel(s.tap, "task/move") { Text(if (s.tap.on("task/move")) "正在移过去…" else "移到其他项目") }
+                                if (!s.tap.on("task/move")) Icon(Icons.Default.ArrowDropDown, null)
                             }
                             DropdownMenu(picking, { picking = false }) {
-                                homes.forEach { p -> DropdownMenuItem(text = { Text(p.name) }, onClick = { picking = false; s.taskAction("move", target.id, p.id) }) }
+                                homes.forEach { p -> DropdownMenuItem(text = { Text(p.name) }, onClick = { picking = false; s.act("task/move") { s.taskAction("move", target.id, p.id) } }) }
                             }
                         }
                     }
-                    OutlinedButton({ s.taskAction("archive", target.id) }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) { Text("归档（电脑上还能找回）") }
+                    OutlinedButton({ s.act("btn/taskAction-archive") { s.taskAction("archive", target.id) } }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-archive") { Text("归档（电脑上还能找回）") } }
                     if (!confirmRemove) {
                         TextButton({ confirmRemove = true }, modifier = Modifier.fillMaxWidth()) { Text("删掉这个任务…", color = AdeRed) }
                     } else {
                         Text("删掉后任务和它派出去的人都会从 ADE 里移除，终端也会关掉（CLI 自己的对话记录还在）。", fontSize = 12.5.sp, color = AdeRed)
-                        Button({ s.taskAction("remove", target.id) }, enabled = s.online && !s.working, colors = ButtonDefaults.buttonColors(containerColor = AdeRed), modifier = Modifier.fillMaxWidth()) { Text("确定删掉") }
+                        Button({ s.act("btn/taskAction-remove") { s.taskAction("remove", target.id) } }, enabled = s.online && !s.working, colors = ButtonDefaults.buttonColors(containerColor = AdeRed), modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-remove") { Text("确定删掉") } }
                     }
                 }
 
@@ -1354,11 +1367,11 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton({ if (fit != null) s.handoffTell(target.id, h, take = false, pick = fit) else picking = h.id }, enabled = s.online && !s.working) { Text("交出去") }
-                            OutlinedButton({ s.handoffTell(target.id, h, take = true) }, enabled = s.online && !s.working) { Text("收回来") }
+                            OutlinedButton({ s.act("btn/take-" + h.id) { s.handoffTell(target.id, h, take = true) } }, enabled = s.online && !s.working) { TapLabel(s.tap, "btn/take-" + h.id) { Text("收回来") } }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton({ s.handoffLog(target.id, h) }) { Text("看日志") }
-                            TextButton({ s.handoffStop(target.id, h) }, enabled = s.online && !s.working) { Text("暂停那边", color = AdeAmber) }
+                            TextButton({ s.act("btn/stop-" + h.id) { s.handoffStop(target.id, h) } }, enabled = s.online && !s.working) { TapLabel(s.tap, "btn/stop-" + h.id) { Text("暂停那边", color = AdeAmber) } }
                         }
                     }
                 }
@@ -1369,7 +1382,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     OutlinedTextField(name, { name = it }, label = { Text("项目名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(dir, { dir = it }, label = { Text("电脑上的目录（可不填）") }, placeholder = { Text("~/code/xxx", fontSize = 13.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text("不填：在 ADE 的工作区里新建一个文件夹；填了：必须是电脑上已有的目录。", fontSize = 12.sp, color = AdeDim)
-                    Button({ s.addProject(name.trim(), dir.trim()) }, enabled = s.online && !s.working && (name.isNotBlank() || dir.isNotBlank()), modifier = Modifier.fillMaxWidth()) { Text("加项目") }
+                    Button({ s.act("btn/addProject") { s.addProject(name.trim(), dir.trim()) } }, enabled = s.online && !s.working && (name.isNotBlank() || dir.isNotBlank()), modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/addProject") { Text("加项目") } }
                 }
 
                 Panel.CliVersions -> {
@@ -1393,7 +1406,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                                     Text("${u.optString("name")}  ${u.optString("version")}", fontSize = 14.sp)
                                     Text(res, fontSize = 12.sp, color = if (u.optString("result") == "failed") AdeRed else AdeDim)
                                 }
-                                TextButton({ s.updateCli(u.optString("cli")) }, enabled = s.online && !s.working && u.optString("state") == "idle") { Text("检查更新") }
+                                TextButton({ s.act("btn/cli-" + u.optString("cli")) { s.updateCli(u.optString("cli")) } }, enabled = s.online && !s.working && u.optString("state") == "idle") { TapLabel(s.tap, "btn/cli-" + u.optString("cli")) { Text("检查更新") } }
                             }
                         }
                         Text(if (data.optBoolean("auto")) "电脑上开着自动更新（每 6 小时）" else "电脑上自动更新关着", fontSize = 12.sp, color = AdeDim)
@@ -1524,3 +1537,6 @@ private fun ProjectOrder(s: MobileState) {
     }
     Button({ s.setProjectOrder(list.map { it.id }); s.panel = null }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) { Text("保存") }
 }
+
+/** 终端菜单换了一页就是另一组 */
+private fun menuGroup(m: TermMenuPrompt) = Tap.CARD + m.targetId + (m.question + m.title).hashCode()

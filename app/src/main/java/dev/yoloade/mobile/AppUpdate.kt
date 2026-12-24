@@ -1,5 +1,6 @@
 package dev.yoloade.mobile
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -147,16 +148,32 @@ internal class AppUpdate(private val ctx: Context, private val ask: suspend (JSO
     }
 }
 
+/** 一条说明「标题：说明」拆开；「修复：…」整句当标题 */
+internal fun splitNote(n: String): Pair<String, String> =
+    if (n.startsWith("修复：") || '：' !in n) n to "" else n.substringBefore('：') to n.substringAfter('：')
+
+/** 平时只列前 3 个标题，点开看全部和说明 */
+@Composable
+private fun ReleaseNotes(notes: List<String>, open: Boolean) {
+    val list = notes.map(::splitNote)
+    (if (open) list else list.take(3)).forEach { (t, d) ->
+        Text("· $t", Modifier.padding(top = if (open) 6.dp else 2.dp), fontSize = 12.5.sp, lineHeight = 18.sp, color = AdeText, maxLines = if (open) 4 else 1, overflow = TextOverflow.Ellipsis)
+        if (open && d.isNotEmpty()) Text(d, Modifier.padding(start = 9.dp), fontSize = 12.sp, lineHeight = 17.sp, color = AdeDim)
+    }
+    if (!open) Text(if (list.size > 3) "还有 ${list.size - 3} 条，点开看" else "点开看说明", Modifier.padding(top = 3.dp), fontSize = 12.sp, color = AdeDim)
+}
+
 @Composable
 internal fun UpdateBanner(u: AppUpdate, onInstall: () -> Unit) {
     val r = u.release ?: return
+    var open by remember(r.code) { mutableStateOf(false) }
     if (u.hidden == r.code && u.progress == null && u.error.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(AdeBlue.copy(alpha = 0.13f)).padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).clickable(enabled = r.notes.isNotEmpty()) { open = !open }) {
                 Text("有新版 ${r.version}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = AdeText)
-                val sub = u.error.ifEmpty { if (u.progress != null) "正在下载 ${(u.progress!! * 100).toInt()}%" else r.notes.joinToString("；") }
-                if (sub.isNotEmpty()) Text(sub, fontSize = 12.sp, lineHeight = 17.sp, color = if (u.error.isEmpty()) AdeDim else AdeAmber, maxLines = 3)
+                val sub = u.error.ifEmpty { if (u.progress != null) "正在下载 ${(u.progress!! * 100).toInt()}%" else "" }
+                if (sub.isEmpty()) ReleaseNotes(r.notes, open) else Text(sub, fontSize = 12.sp, lineHeight = 17.sp, color = if (u.error.isEmpty()) AdeDim else AdeAmber, maxLines = 3)
             }
             if (u.progress == null) {
                 Text(if (u.error.isEmpty()) "更新" else "再试", Modifier.padding(start = 10.dp).clip(RoundedCornerShape(16.dp)).background(AdeBlue).clickable(onClick = onInstall).padding(horizontal = 14.dp, vertical = 7.dp), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = AdeBg)
