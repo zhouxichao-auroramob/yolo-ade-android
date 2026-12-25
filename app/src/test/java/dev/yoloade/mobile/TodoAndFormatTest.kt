@@ -219,4 +219,16 @@ class TodoAndFormatTest {
         assertEquals("回「1A 发」", askOnly("回「1A 发」"))
         assertEquals("把「登录」改成「进入」吗", askOnly("把「登录」改成「进入」吗"))
     }
+
+    @Test
+    fun optionsOnTheirOwnLinesAreOnePick() {
+        val one = todoItems("1. 三选一，建议第一个：\n   - 回「1A 发，保持 45 分」：最快\n   - 回「1B 不发，改回 20 分」：和以前一样\n   - 回「1C 都不动」：最慢").single()
+        assertEquals(emptyList<String>(), one.subs)
+        assertEquals(listOf("1A 发，保持 45 分", "1B 不发，改回 20 分", "1C 都不动"), optsOf(one)?.map { it.value })
+        assertEquals(listOf("发吧", "先不发"), optsOf(todoItems("1. 要不要发？\n- 发：回「发吧」\n- 先等等：回「先不发」").single())?.map { it.value })
+        // 各有各的问题：还是分开答
+        val two = todoItems("1. 发布前要定的：\n- 今天发吗？回「今天发」\n- 旧表删吗？回「删掉」").single()
+        assertEquals(2, two.subs.size)
+        assertEquals(2, todoItems("1. 分别回一下：\n- 回「甲可以」\n- 回「乙可以」").single().subs.size)
+    }
 }

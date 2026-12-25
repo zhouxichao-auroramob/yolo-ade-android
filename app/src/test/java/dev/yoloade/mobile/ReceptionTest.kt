@@ -39,4 +39,33 @@ class ReceptionTest {
         assertEquals("已经过期", approveVerdict(200, 30100, "已经过期", emptyList()))
         assertEquals("没连上，没批成，再点一次", approveVerdict(0, 0, "", emptyList()))
     }
+
+    @Test fun oneChatPerPersonAndPerGroup() {
+        val g = msg("g", 30).copy(group = true, chatId = "oc_1", sender = "小陈", senderId = "c")
+        val l = receptionChats(data(
+            listOf(msg("a", 10, sender = "小王"), g, g.copy(id = "h", at = 40, sender = "小高", senderId = "d"), msg("sys", 50, choice = "同意", from = "a", owner = true), msg("o", 5, owner = true, to = "小李")),
+            listOf(ask("q", "g", "open"))))
+        assertEquals(listOf("p:小王", "g:oc_1", "p:小李"), l.map { it.key })
+        assertEquals(listOf("a", "sys"), l[0].data.feed.map { it.id })
+        assertEquals("小陈、小高", l[1].name)
+        assertEquals(1, l[1].wait)
+        assertEquals(listOf("q"), l[1].data.asks.map { it.id })
+    }
+
+    @Test fun whatIAskedItToDoStaysInThatChat() {
+        val l = receptionChats(data(listOf(msg("om_a", 10, state = "", sender = "小王"), msg("said-1", 20, owner = true).copy(passed = true, chat = "p:小王", chatName = "小王"))))
+        assertEquals(listOf("p:小王"), l.map { it.key })
+        val c = receptionContext(l[0])
+        assertEquals("om_a", c.getString("msg")); assertEquals(true, c.getBoolean("open"))
+        assertEquals("小王：话om_a\n（用户对 AI 说）：话said-1", c.getString("recent"))
+        assertEquals("让它去办", receptionRows(l[0].data).first.last().place)
+    }
+
+    @Test fun showsTheDraftReplyAndTheStepsUnderWay() {
+        val d = parseReception(org.json.JSONObject("""{"feed":[{"id":"om_a","at":10,"state":"doing","sender":"小王","sender_id":"u","chat_type":"p2p","texts":["在吗"],"count":4,"steps":[{"text":"查日志","at":11,"done":12},{"text":"跑测试","at":13,"done":null}]}],
+            "asks":[{"id":"q","at":12,"text":"开几台？","options":["一台"],"from":"om_a","who":"小王","state":"open","reply":"接口已经好了","todo":true}]}"""))
+        val (rows, todo) = receptionRows(d)
+        assertEquals(listOf("查日志" to true, "跑测试" to false), rows[0].doing.map { it.first to it.third }); assertEquals(4, rows[0].count)
+        assertEquals("接口已经好了", todo[0].reply); assertEquals(true, todo[0].mine)
+    }
 }

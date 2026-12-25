@@ -18,7 +18,7 @@ import javax.net.ssl.SSLException
 
 enum class Panel {
     Tasks, Tags, EditTags, New, Help, Disconnect,
-    Perm, Target, Stash, Context, Away,
+    Perm, Translate, Target, Stash, Context, Away,
     ModelPicker, CrossReview, Usage, Terminal, TaskMenu, FileView,
     Handoff, NewProject, CliVersions, Order, Stats, Schedules, Diff
 }
@@ -454,8 +454,12 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         if (target == null) panel = Panel.New else openTask(target.id)
     }
 
+    /** 草稿里有语音说的：发出去要标一个小麦克风 */
+    val voiceIn = mutableSetOf<String>()
+
     fun changeDraft(value: String) {
         drafts[taskId] = value
+        if (value.isBlank()) voiceIn.remove(taskId)
         if (value.isBlank()) draftAt.remove(taskId)
         else draftAt[taskId] = detail?.lastAt ?: 0
     }
@@ -684,6 +688,19 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 接待里打的一句：给谁由电脑判断；done(true) 是拿不准，要你点一下 */
+    fun receptionSay(id: String, chat: org.json.JSONObject, text: String, force: String, done: (Boolean) -> Unit) {
+        if (working || !online) return
+        launchAction {
+            val r = bridge.ask(device, writeBody("reception_say", id).put("chat", chat).put("text", text).apply { if (force.isNotEmpty()) put("force", force) }, 60_000)
+            if (r.optBoolean("unsure")) return@launchAction done(true)
+            notice = r.optString("text")
+            if (drafts[id]?.trim() == text) drafts[id] = ""
+            done(false)
+            loadReception(id)
+        }
+    }
+
     fun receptionSend(id: String, to: List<String>, text: String, sent: (String) -> Unit) {
         if (working || !online) return
         launchAction {
@@ -861,6 +878,14 @@ class MobileState(app: Application) : AndroidViewModel(app) {
             bridge.write(device, "interrupt", id, "", requestId)
             if (keyAtStart != streamKey) return@launchAction
             notice = text(R.string.interrupted)
+        }
+    }
+
+    fun setTranslate(id: String, mine: Boolean, its: Boolean) {
+        if (working || !online) return
+        launchAction {
+            val t = bridge.ask(device, writeBody("translate", id).put("in", mine).put("out", its), 20_000).optJSONObject("translate") ?: return@launchAction
+            if (taskId == id) detail = detail?.copy(translate = t.optBoolean("in") to t.optBoolean("out"))
         }
     }
 
@@ -1315,6 +1340,8 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         launchAction {
             val named = mentions.filterKeys { text.contains("@「$it」") }
             val to = device
+            // 告诉电脑这句是语音说的（老版本电脑不认就算了，不耽误发）
+            if (action == "send" && voiceIn.remove(id)) viewModelScope.launch { runCatching { bridge.ask(to, org.json.JSONObject().put("action", "voiced").put("id", targetId).put("text", text), 10_000) } }
             val result = try {
                 // 网断了就用同一个编号再交：电脑按编号认，不会做两遍
                 var n = 0

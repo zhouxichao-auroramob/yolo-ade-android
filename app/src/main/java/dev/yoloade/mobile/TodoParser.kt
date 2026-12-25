@@ -213,13 +213,28 @@ fun todoItems(body: String): List<TodoItem> {
             }
         }
     }
-    if (items.isNotEmpty()) return items
+    if (items.isNotEmpty()) return items.map(::oneOf)
     val top = body.split('\n').mapNotNull { TOP_BULLET_RE.matchEntire(it)?.groupValues?.get(1) }
     if (top.isNotEmpty()) {
         return top.mapIndexed { idx, t -> TodoItem(idx + 1, t.replace("**", "").trim(), emptyList()) }
     }
     val plain = body.replace("**", "").trim()
     return if (plain.isNotEmpty()) listOf(TodoItem(1, plain, emptyList())) else emptyList()
+}
+
+/** 一件事的几种选法各写一行（「- 回「1A 发」：…」）：合成一组单选。和电脑上同一套规则 */
+private val NOT_ONE_RE = Regex("多选|分别|各自|逐[条个]|都要(回|答|定)|\\beach\\b|all that apply", RegexOption.IGNORE_CASE)
+private val PICK_ONE_RE = Regex("[二两三四五2-5]\\s*选\\s*[一1]|选(一|1|哪)|哪(个|种|一)|任选|(pick|choose) one|which", RegexOption.IGNORE_CASE)
+private val BARE_REPLY_RE = Regex("(回复?|答|reply(?: with)?)\\s*[：:]?\\s*`?[「“\"]", RegexOption.IGNORE_CASE)
+private val LETTER_RE = Regex("^(\\d*)([A-Z])(?![A-Za-z])")
+internal fun oneOf(it: TodoItem): TodoItem {
+    val own = it.subs.mapNotNull(::replyOpts)
+    if (own.size < 2 || own.any { o -> o.size != 1 } || tagOf(it.text).isNotEmpty() || replyOpts(it.text) != null) return it
+    if (NOT_ONE_RE.containsMatchIn(it.text)) return it
+    val ab = own.map { o -> LETTER_RE.find(o[0])?.groupValues }
+    val run = ab.withIndex().all { (i, m) -> m != null && m[1] == ab[0]?.get(1) && m[2][0] == 'A' + i }
+    val bare = it.subs.all { q -> replyOpts(q) == null || q.split(BARE_REPLY_RE, 2)[0].none { c -> c == '?' || c == '？' } }
+    return if (run || bare || PICK_ONE_RE.containsMatchIn(it.text)) it.copy(text = it.text + "\n\n" + it.subs.joinToString("\n") { q -> "- $q" }, subs = emptyList()) else it
 }
 
 fun replyOpts(text: String): List<String>? {

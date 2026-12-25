@@ -553,11 +553,13 @@ private fun TaskRow(s: MobileState, task: Task, first: Boolean = true, last: Boo
         val statusText = when {
             pending.isNotBlank() -> pending
             draft.isNotBlank() -> stringResource(R.string.draft, draft)
+            task.doing.isNotBlank() && shown != "ended" -> task.doing
             else -> "${task.note.ifBlank { statusLabel(shown) }}  ·  ${taskSpecLabel(task, s.overview.models)}"
         }
         Row(Modifier.padding(start = 15.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (pending.isNotBlank()) NeedsYouIcon(12.dp)
-            Text(statusText, color = color, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val now = statusText === task.doing
+            Text(statusText, color = if (now) AdeText.copy(alpha = 0.78f) else color, fontSize = if (now) 12.5.sp else 11.5.sp, lineHeight = 17.sp, maxLines = if (now) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
         val children = s.overview.children(task.id)
         if (task.tags.isNotEmpty() || children.isNotEmpty() || task.jobs > 0 || task.pinned != 0L || task.subs.isNotEmpty()) {
@@ -1005,6 +1007,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 Panel.Help -> stringResource(R.string.help)
                 Panel.Disconnect -> stringResource(R.string.logout_title)
                 Panel.Perm -> "权限模式"
+                Panel.Translate -> "转翻译"
                 Panel.Target -> "发给谁"
                 Panel.Stash -> "暂存的话"
                 Panel.Context -> "上下文用量"
@@ -1158,6 +1161,24 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         }
                     }
                     Text("正在跑的任务：下次接着跑时生效；现在就要换，可在电脑终端按 Shift+Tab。", color = AdeDim, fontSize = 12.sp)
+                }
+
+                Panel.Translate -> {
+                    val task = s.selected ?: return@Column
+                    val (mine, its) = s.detail?.translate ?: (false to false)
+                    listOf(
+                        Triple("我说的转英文", "你照常打中文，发给它的是英文", mine),
+                        Triple("它说的转中文", "从打开之后的回复开始翻", its)
+                    ).forEachIndexed { i, (name, sub, on) ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(AdeCard).padding(14.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(name, fontWeight = FontWeight.SemiBold, color = AdeText, fontSize = 15.sp)
+                                Text(sub, color = AdeDim, fontSize = 12.5.sp)
+                            }
+                            Switch(checked = on, enabled = s.online && !s.working, onCheckedChange = { if (i == 0) s.setTranslate(task.id, it, its) else s.setTranslate(task.id, mine, it) })
+                        }
+                    }
+                    Text("用哪个模型翻，跟着电脑上选的走。", color = AdeDim, fontSize = 12.sp)
                 }
 
                 Panel.Target -> {

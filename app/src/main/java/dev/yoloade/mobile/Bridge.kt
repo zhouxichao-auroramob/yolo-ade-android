@@ -70,12 +70,14 @@ data class Task(
     /** CLI 自己开的子代理：(名字, 在不在跑) */
     val subs: List<Pair<String, Boolean>> = emptyList(),
     /** 状态的具体说法（接待：正在处理谁的消息 / 在等消息），没有就按状态写 */
-    val note: String = ""
+    val note: String = "",
+    /** 现在在做什么 / 做完了是什么结果，电脑上的小模型写的一句 */
+    val doing: String = ""
 )
 
-data class Line(val role: String, val text: String, val at: Long, val ran: List<LiveStep> = emptyList())
+data class Line(val role: String, val text: String, val at: Long, val ran: List<LiveStep> = emptyList(), val voice: Boolean = false)
 
-private fun lineOf(o: JSONObject) = Line(o.string("role"), o.string("text"), o.optLong("at", 0L), o.optJSONArray("ran")?.items(::stepOf).orEmpty())
+private fun lineOf(o: JSONObject) = Line(o.string("role"), o.string("text"), o.optLong("at", 0L), o.optJSONArray("ran")?.items(::stepOf).orEmpty(), o.optBoolean("voice"))
 
 data class ContextUsage(val used: Long, val window: Long) {
     val percent: Int get() = if (window <= 0L) 0 else ((used * 100L + window / 2L) / window).toInt().coerceIn(0, 100)
@@ -178,6 +180,8 @@ data class Detail(
     val context: ContextUsage? = null,
     val activity: ActivityInfo? = null,
     val perm: String = "",
+    /** 转翻译：我说的转英文 / 它说的转中文；电脑版本旧、不支持时是空 */
+    val translate: Pair<Boolean, Boolean>? = null,
     val more: Boolean = false,
     val asking: AskingPrompt? = null,
     val termMenu: TermMenuPrompt? = null,
@@ -664,7 +668,8 @@ class Bridge(private val context: Context) {
                 reportKind = reportKind,
                 pinned = row.optLong("pinned", 0L),
                 subs = row.optJSONArray("subs")?.items { x -> x.string("name") to x.optBoolean("running", false) }.orEmpty(),
-                note = row.string("note")
+                note = row.string("note"),
+                doing = row.string("doing")
             )
         }.orEmpty()
         val quickPrompts = data.optJSONArray("quickPrompts")?.strings()?.filter { it.isNotBlank() }.orEmpty()
@@ -792,6 +797,7 @@ class Bridge(private val context: Context) {
             context = ctx,
             activity = act,
             perm = data.string("perm"),
+            translate = data.optJSONObject("translate")?.let { it.optBoolean("in") to it.optBoolean("out") },
             more = data.optBoolean("more", false),
             asking = asking,
             termMenu = termMenu,

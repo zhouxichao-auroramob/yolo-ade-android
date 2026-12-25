@@ -58,6 +58,7 @@ internal class VoiceBrain(
     private val buttons: List<String>
 ) {
     private val d0 = s.drafts[tid].orEmpty()
+    private val hadVoice = tid in s.voiceIn
     private val before = if (d0.isBlank()) "" else d0.trimEnd() + " "
     private var said = ""
     private var skip = 0
@@ -100,6 +101,7 @@ internal class VoiceBrain(
         if (!live && written.isNotEmpty() && cur != written) { edited = true; return }
         written = before + shown()
         s.changeDraft(written)
+        if (written != d0) s.voiceIn.add(tid)
     }
 
     /** 新识别出来的全文。返回是不是真多说了字（只变标点不算） */
@@ -162,7 +164,7 @@ internal class VoiceBrain(
     fun cancel() {
         log("取消")
         disarm(); pause?.cancel(); ended = true; s.voiceHint = ""
-        s.changeDraft(d0)
+        s.changeDraft(d0); if (!hadVoice) s.voiceIn.remove(tid)
         s.endVoiceSession(trace.toString())
     }
 
@@ -312,7 +314,7 @@ internal class VoiceBrain(
     }
 
     /** 这句是指令，不是要发的话：输入框回到说之前 */
-    private fun leave() { voice.cancel(); live = false; s.changeDraft(d0); s.voiceHint = ""; end() }
+    private fun leave() { voice.cancel(); live = false; s.changeDraft(d0); if (!hadVoice) s.voiceIn.remove(tid); s.voiceHint = ""; end() }
 
     /** 说出来就能打开的 */
     private fun doable(): Map<String, () -> Unit> = buildMap {
@@ -342,7 +344,7 @@ internal class VoiceBrain(
             "cancel" -> { voice.cancel(); cancel() }
             "click" -> {
                 val hit = buttons.firstOrNull { it.trim() == id.trim() }
-                if (hit != null) { voice.cancel(); s.changeDraft(d0); s.sendFixed(tid, hit); s.notice = "点了「${hit.take(20)}」"; end() }
+                if (hit != null) { voice.cancel(); s.changeDraft(d0); if (!hadVoice) s.voiceIn.remove(tid); s.sendFixed(tid, hit); s.notice = "点了「${hit.take(20)}」"; end() }
                 else s.notice = "屏幕上没找到「${id.take(20)}」"
             }
             "mention" -> { clean = said to (clean?.second.orEmpty() + "@「$id」${a.optString("text")}"); write() }

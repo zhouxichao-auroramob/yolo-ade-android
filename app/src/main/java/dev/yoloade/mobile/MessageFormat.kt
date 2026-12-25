@@ -66,7 +66,8 @@ data class DisplayMessage(
     val text: String,
     val at: Long,
     val parts: List<String> = listOf(text),
-    val ran: List<LiveStep> = emptyList() // 说完以后做的步骤
+    val ran: List<LiveStep> = emptyList(), // 说完以后做的步骤
+    val voice: Boolean = false // 语音说的
 )
 
 data class ListItem(val depth: Int, val number: Int?, val text: String)
@@ -166,7 +167,7 @@ fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
                 ran = prev.ran + m.ran
             )
         } else {
-            groups.add(DisplayMessage("${role}:${m.at}:$idx", role, m.text, m.at, listOf(m.text), m.ran))
+            groups.add(DisplayMessage("${role}:${m.at}:$idx", role, m.text, m.at, listOf(m.text), m.ran, m.voice))
         }
     }
     return groups

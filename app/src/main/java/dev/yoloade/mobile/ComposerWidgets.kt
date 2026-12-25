@@ -128,7 +128,7 @@ internal fun DictateButton(s: MobileState, id: String, voice: VoiceInput, onCanc
                 val put = { t: String -> s.drafts[id] = listOf(before, t).filter { it.isNotBlank() }.joinToString(if (before.endsWith("\n")) "" else " ") }
                 s.warmVoice(id)
                 voice.start(
-                    onFinal = { t -> if (t.isNotBlank()) { put(t); s.polishVoice(id, t) } },
+                    onFinal = { t -> if (t.isNotBlank()) { put(t); s.voiceIn.add(id); s.polishVoice(id, t) } },
                     onError = { msg -> s.notice = msg },
                     toText = { bytes -> s.transcribe(id, bytes) }, macReady = s.online,
                     onLive = { t -> put(t) },
@@ -442,6 +442,9 @@ internal fun ConversationComposer(
                 SettingRow("模型", taskSpecLabel(task, s.overview.models)) { tray = null; s.openModelPicker(ModelPickerMode.Task) }
                 if (task.cli in setOf("claude", "codex", "agy", "")) {
                     SettingRow("权限", permLabel(perm, task.cli), valueColor = if (permWarn) AdeAmber else null) { tray = null; s.panel = Panel.Perm }
+                }
+                detail?.translate?.let { (mine, its) ->
+                    SettingRow("翻译", when { mine && its -> "我说的、它说的都翻"; mine -> "我说的转英文"; its -> "它说的转中文"; else -> "关" }) { tray = null; s.panel = Panel.Translate }
                 }
                 if (isMain) {
                     val revOff = detail?.reviewOff ?: true
