@@ -40,7 +40,7 @@ internal fun ChatImage(path: String, label: String, mine: Boolean, load: ImageLo
     val img by produceState<ImageBitmap?>(null, path, load) { value = load?.invoke(path, 480) }
     val shape = RoundedCornerShape(10.dp)
     Surface(
-        color = if (mine) Color(0xFF1E3256) else Color(0xFF162136),
+        color = if (mine) AdeWash else AdeCard,
         shape = shape,
         border = BorderStroke(1.dp, AdeBorder),
         modifier = Modifier.padding(vertical = 2.dp).clip(shape).clickable { onOpen(path) }

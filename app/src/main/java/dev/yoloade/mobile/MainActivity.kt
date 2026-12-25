@@ -54,18 +54,16 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 
-private val Palette = darkColorScheme(
-    primary = AdeBlue,
-    background = AdeBg,
-    surface = AdeCard,
-    surfaceContainer = AdeCard,
-    surfaceContainerHigh = AdeSubtle,
-    secondaryContainer = Color(0xFF263A65),
-    onSecondaryContainer = AdeBlue,
-    onSurface = AdeText,
-    onSurfaceVariant = AdeDim,
-    outline = Color(0xFF45536D)
+/** 系统控件（按钮、开关、弹窗）也用当前外观的颜色 */
+private fun palette(l: Look) = (if (l.dark) darkColorScheme() else lightColorScheme()).copy(
+    primary = l.blue, onPrimary = l.onBlue, background = l.bg, onBackground = l.text,
+    surface = l.card, surfaceVariant = l.subtle, surfaceContainerLowest = l.bg, surfaceContainerLow = l.card, surfaceContainer = l.card,
+    surfaceContainerHigh = l.subtle, surfaceContainerHighest = l.subtle,
+    primaryContainer = l.wash, onPrimaryContainer = l.text, secondaryContainer = l.wash, onSecondaryContainer = l.blue,
+    onSurface = l.text, onSurfaceVariant = l.dim, outline = l.weak, outlineVariant = l.border, error = l.red, onError = l.onBlue,
+    inverseSurface = l.text, inverseOnSurface = l.bg, inversePrimary = l.wash
 )
 
 class MainActivity : ComponentActivity() {
@@ -73,12 +71,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        Looks.load(this)
         setContent {
+            // 换外观时状态栏的字、窗口底色一起换
+            val sys = androidx.compose.foundation.isSystemInDarkTheme()
+            LaunchedEffect(sys) { Looks.systemDark = sys }
+            val look = Looks.now
+            LaunchedEffect(look) {
+                val bar = if (look.dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                enableEdgeToEdge(bar, bar)
+                window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(look.bg.toArgb()))
+            }
             // 整体字号小一号（跟着系统字号设置走，再乘 0.92）
             val d = androidx.compose.ui.platform.LocalDensity.current
             CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, d.fontScale * 0.92f)) {
-            MaterialTheme(colorScheme = Palette) {
+            MaterialTheme(colorScheme = palette(look)) {
                 Ade(state)
             }
             }
@@ -139,10 +146,10 @@ private fun Ade(s: MobileState) {
         // 提示条：一张小卡片，前面一个图标（出错的标红），跟电脑上的一样
         SnackbarHost(toast) { data ->
             val msg = data.visuals.message
-            val bad = Regex("失败|出错|不行|错误|连不上|没找到|没连").containsMatchIn(msg)
+            val bad = Regex("失败|出错|不行|没改成|断了|错误|连不上|没找到|没连").containsMatchIn(msg)
             Row(
                 Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF1F2228)).border(1.dp, Color(0xFF2B2E35), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
+                    .background(AdeSubtle).border(1.dp, AdeBorder, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.size(20.dp).background((if (bad) AdeRed else AdeGreen).copy(alpha = 0.18f), CircleShape), contentAlignment = Alignment.Center) {
@@ -175,7 +182,7 @@ private fun Warning(message: String) {
         message,
         color = AdeAmber,
         fontSize = 13.sp,
-        modifier = Modifier.fillMaxWidth().background(Color(0xFF392815)).padding(14.dp, 10.dp)
+        modifier = Modifier.fillMaxWidth().background(AdeWarnBg).padding(14.dp, 10.dp)
     )
 }
 
@@ -284,7 +291,7 @@ private fun projectAvatarColor(name: String): Color {
 @Composable
 private fun StatusPill(text: String, color: Color, filled: Boolean = false) {
     Surface(
-        color = if (filled) color.copy(alpha = 0.2f) else Color(0xFF1A253B),
+        color = if (filled) color.copy(alpha = 0.2f) else AdeSubtle,
         shape = RoundedCornerShape(999.dp),
         border = BorderStroke(1.dp, color.copy(alpha = if (filled) 0.65f else 0.35f))
     ) {
@@ -367,7 +374,7 @@ private fun ProjectHeader(
 }
 
 /** 首页里项目卡的底色（项目头和它的任务同一个颜色，看得出是一组） */
-private val CardBg = Color(0xFF131C2E)
+private val CardBg get() = AdeCard
 
 @Composable
 private fun Sessions(s: MobileState) {
@@ -418,7 +425,7 @@ private fun Sessions(s: MobileState) {
             // 现在看的是哪台电脑：一直写着，点了去切换
             (s.devices[s.device] ?: if (connecting) "正在连接…" else null)?.let { name ->
                 Row(
-                    Modifier.padding(end = 8.dp).height(30.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF131D30)).border(1.dp, AdeBorder, RoundedCornerShape(10.dp)).clickable { s.settings = true }.padding(horizontal = 9.dp),
+                    Modifier.padding(end = 8.dp).height(30.dp).clip(RoundedCornerShape(10.dp)).background(AdeCard).border(1.dp, AdeBorder, RoundedCornerShape(10.dp)).clickable { s.settings = true }.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(Modifier.size(6.dp).background(if (s.online) AdeGreen else AdeAmber, CircleShape))
@@ -469,6 +476,13 @@ private fun Sessions(s: MobileState) {
         projects.forEach { project ->
             val rows = groups[project.id].orEmpty()
             val summary = data.projectSummary(project)
+            // 电脑左栏排好的分割线；筛选、搜索的时候不显示
+            if (project.divider != null && project.pinned == 0L && q.isEmpty() && s.tag.isEmpty()) item("d:" + project.id) {
+                Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 16.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (project.divider.isNotEmpty()) Text(project.divider, Modifier.padding(end = 10.dp), fontSize = 12.sp, color = AdeDim)
+                    HorizontalDivider(Modifier.weight(1f), color = AdeBorder)
+                }
+            }
             item("p:" + project.id) {
                 ProjectHeader(
                     project = project,
@@ -662,7 +676,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                     if (detail == null) {
                         // 第一次打开、还没拿到：几条浅色占位条，不弹字
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            listOf(0.9f, 0.7f, 0.82f, 0.5f).forEach { w -> Box(Modifier.fillMaxWidth(w).height(14.dp).clip(RoundedCornerShape(7.dp)).background(Color(0xFF1C2433))) }
+                            listOf(0.9f, 0.7f, 0.82f, 0.5f).forEach { w -> Box(Modifier.fillMaxWidth(w).height(14.dp).clip(RoundedCornerShape(7.dp)).background(AdeSubtle)) }
                         }
                     } else Text(stringResource(R.string.no_messages), color = AdeDim)
                 }
@@ -842,9 +856,16 @@ private fun Settings(s: MobileState) {
         SettingsGroup("定时") {
             SettingsRow("定时任务", "看、停、删", onClick = { s.openScheds() })
         }
+        SettingsGroup("任务") {
+            SettingsRow("回收站", "删掉的留 7 天", onClick = if (s.online) ({ s.openTrash() }) else null)
+        }
         SettingsGroup("用量") {
             SettingsRow("用量统计", "今天 / 近 7 天 / 全部", onClick = { s.openStats() })
+            SettingsRow("我的习惯", "怎么交代活、常说什么", onClick = if (s.online) ({ s.openPage("habits_page", "我的习惯") }) else null)
             SettingsRow("电脑上的 CLI 版本", "", onClick = if (s.online) ({ s.panel = Panel.CliVersions }) else null)
+        }
+        SettingsGroup("外观") {
+            SettingsRow("外观", if (Looks.picked == LOOK_SYSTEM) "跟随系统" else Looks.now.name, onClick = { s.panel = Panel.Looks })
         }
         SettingsGroup("提醒") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -984,7 +1005,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         // 后面那页只稍微压暗一点：面板短的时候后面的字还看得清
         scrimColor = Color.Black.copy(alpha = 0.28f),
-        containerColor = Color(0xFF141C2C),
+        containerColor = AdeCard,
         // 底色不是主题里的颜色时，Compose 会给黑字：明着给浅色字
         contentColor = AdeText
     ) {
@@ -1023,6 +1044,8 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 Panel.Terminal -> "电脑终端预览"
                 Panel.TaskMenu -> "这个任务"
                 Panel.Order -> "调整项目顺序"
+                Panel.Looks -> "外观"
+                Panel.Trash -> "回收站"
                 Panel.Stats -> "用量统计"
                 Panel.Schedules -> "定时任务"
                 Panel.Diff -> s.diffPath.substringAfterLast('/')
@@ -1069,8 +1092,8 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         var pname by remember(proj.id) { mutableStateOf(proj.name) }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(pname, { pname = it }, label = { Text("项目名") }, singleLine = true, modifier = Modifier.weight(1f))
-                            TextButton({ s.act("btn/renameProject") { s.renameProject(proj.id, pname.trim()) } }, enabled = s.online && !s.working && pname.isNotBlank() && pname.trim() != proj.name) { TapLabel(s.tap, "btn/renameProject") { Text("改名") } }
-                            TextButton({ s.act("btn/setPin-project") { s.setPin("project", proj.id, proj.pinned == 0L) } }, enabled = s.online && !s.working) { TapLabel(s.tap, "btn/setPin-project") { Text(if (proj.pinned != 0L) "取消置顶" else "置顶") } }
+                            TextButton({ s.renameProject(proj.id, pname.trim()) }, enabled = s.online && pname.isNotBlank() && pname.trim() != proj.name) { TapLabel(s.tap, "btn/renameProject") { Text("改名") } }
+                            TextButton({ s.setPin("project", proj.id, proj.pinned == 0L) }, enabled = s.online) { TapLabel(s.tap, "btn/setPin-project") { Text(if (proj.pinned != 0L) "取消置顶" else "置顶") } }
                             TextButton({ s.panel = Panel.Order }, enabled = s.online) { Text("排序") }
                         }
                     }
@@ -1094,7 +1117,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     val target = s.parent ?: return@Column
                     var value by remember { mutableStateOf(target.tags.joinToString(" ")) }
                     OutlinedTextField(value, { value = it }, label = { Text(stringResource(R.string.tag_separator)) }, modifier = Modifier.fillMaxWidth())
-                    Button({ s.submit("tags", target.id, value) }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) {
+                    Button({ s.setTags(target.id, value) }, enabled = s.online, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.save_tags))
                     }
                 }
@@ -1144,7 +1167,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     opts.forEach { opt ->
                         val selected = opt.id == cur
                         Surface(
-                            color = if (selected) Color(0xFF21345B) else AdeCard,
+                            color = if (selected) AdeWash else AdeCard,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, if (selected) AdeBlue else AdeBorder),
                             modifier = Modifier.fillMaxWidth().dimIfOther(s.tap, "perm", opt.id).clickable(enabled = s.online && !s.working) {
@@ -1189,7 +1212,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     options.forEach { (id, name, desc) ->
                         val selected = id == cur
                         Surface(
-                            color = if (selected) Color(0xFF21345B) else AdeCard,
+                            color = if (selected) AdeWash else AdeCard,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, if (selected) AdeBlue else AdeBorder),
                             modifier = Modifier.fillMaxWidth().clickable {
@@ -1319,6 +1342,8 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 }
 
                 Panel.Order -> ProjectOrder(s)
+                Panel.Looks -> LooksPanel()
+                Panel.Trash -> TrashPanel(s)
                 Panel.Stats -> StatsView(s)
                 Panel.Schedules -> SchedulesPanel(s)
                 Panel.Diff -> DiffPanel(s)
@@ -1326,12 +1351,12 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     val target = s.parent ?: return@Column
                     var name by remember(target.id) { mutableStateOf(target.title) }
                     var confirmRemove by remember(target.id) { mutableStateOf(false) }
-                    OutlinedButton({ s.act("btn/pin") { s.setPin("task", target.id, target.pinned == 0L) } }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton({ s.setPin("task", target.id, target.pinned == 0L) }, enabled = s.online, modifier = Modifier.fillMaxWidth()) {
                         TapLabel(s.tap, "btn/pin") { Text(if (target.pinned != 0L) "取消置顶" else "置顶") }
                     }
                     Text("改名", fontSize = 13.sp, color = AdeDim)
                     OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Button({ s.act("btn/taskAction-rename") { s.taskAction("rename", target.id, name.trim()) } }, enabled = s.online && !s.working && name.isNotBlank() && name.trim() != target.title, modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-rename") { Text("保存名字") } }
+                    Button({ s.taskAction("rename", target.id, name.trim()) }, enabled = s.online && name.isNotBlank() && name.trim() != target.title, modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-rename") { Text("保存名字") } }
                     val others = s.overview.models.filter { it.cli != target.cli }
                     if (others.isNotEmpty()) {
                         Text("换一家接着做（额度用完、想换个模型时）：停下这个任务，新开一个读交接接着做，这个归档", fontSize = 13.sp, color = AdeDim)
@@ -1348,21 +1373,21 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     if (homes.isNotEmpty()) {
                         var picking by remember(target.id) { mutableStateOf(false) }
                         Box {
-                            OutlinedButton({ picking = true }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) {
-                                TapLabel(s.tap, "task/move") { Text(if (s.tap.on("task/move")) "正在移过去…" else "移到其他项目") }
-                                if (!s.tap.on("task/move")) Icon(Icons.Default.ArrowDropDown, null)
+                            OutlinedButton({ picking = true }, enabled = s.online, modifier = Modifier.fillMaxWidth()) {
+                                Text("移到其他项目")
+                                Icon(Icons.Default.ArrowDropDown, null)
                             }
                             DropdownMenu(picking, { picking = false }) {
-                                homes.forEach { p -> DropdownMenuItem(text = { Text(p.name) }, onClick = { picking = false; s.act("task/move") { s.taskAction("move", target.id, p.id) } }) }
+                                homes.forEach { p -> DropdownMenuItem(text = { Text(p.name) }, onClick = { picking = false; s.taskAction("move", target.id, p.id) }) }
                             }
                         }
                     }
-                    OutlinedButton({ s.act("btn/taskAction-archive") { s.taskAction("archive", target.id) } }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-archive") { Text("归档（电脑上还能找回）") } }
+                    OutlinedButton({ s.taskAction("archive", target.id) }, enabled = s.online, modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-archive") { Text("归档（电脑上还能找回）") } }
                     if (!confirmRemove) {
                         TextButton({ confirmRemove = true }, modifier = Modifier.fillMaxWidth()) { Text("删掉这个任务…", color = AdeRed) }
                     } else {
                         Text("删掉后任务和它派出去的人都会从 ADE 里移除，终端也会关掉（CLI 自己的对话记录还在）。", fontSize = 12.5.sp, color = AdeRed)
-                        Button({ s.act("btn/taskAction-remove") { s.taskAction("remove", target.id) } }, enabled = s.online && !s.working, colors = ButtonDefaults.buttonColors(containerColor = AdeRed), modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-remove") { Text("确定删掉") } }
+                        Button({ s.taskAction("remove", target.id) }, enabled = s.online, colors = ButtonDefaults.buttonColors(containerColor = AdeRed), modifier = Modifier.fillMaxWidth()) { TapLabel(s.tap, "btn/taskAction-remove") { Text("确定删掉") } }
                     }
                 }
 
@@ -1498,7 +1523,7 @@ private fun BoxScope.JumpButton(visible: Boolean, label: String, up: Boolean, on
     if (!visible) return
     Row(
         Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 20.dp).height(36.dp).clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF1F2A40)).border(1.dp, Color(0xFF2E3A52), RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp),
+            .background(AdeSubtle).border(1.dp, AdeBorder, RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(if (up) "↑" else "↓", fontSize = 14.sp, color = AdeBlue, fontWeight = FontWeight.SemiBold)
@@ -1522,7 +1547,7 @@ private fun ProjectOrder(s: MobileState) {
                 Modifier.fillMaxWidth().height(52.dp)
                     .graphicsLayer { translationY = if (isDrag) offset else 0f; shadowElevation = if (isDrag) 8f else 0f }
                     .zIndex(if (isDrag) 1f else 0f)
-                    .clip(RoundedCornerShape(10.dp)).background(if (isDrag) Color(0xFF1F2A40) else Color.Transparent)
+                    .clip(RoundedCornerShape(10.dp)).background(if (isDrag) AdeSubtle else Color.Transparent)
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1556,7 +1581,7 @@ private fun ProjectOrder(s: MobileState) {
             }
         }
     }
-    Button({ s.setProjectOrder(list.map { it.id }); s.panel = null }, enabled = s.online && !s.working, modifier = Modifier.fillMaxWidth()) { Text("保存") }
+    Button({ s.setProjectOrder(list.map { it.id }) }, enabled = s.online, modifier = Modifier.fillMaxWidth()) { Text("保存") }
 }
 
 /** 终端菜单换了一页就是另一组 */

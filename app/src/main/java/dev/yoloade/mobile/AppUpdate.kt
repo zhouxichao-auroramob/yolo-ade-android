@@ -176,7 +176,7 @@ internal fun UpdateBanner(u: AppUpdate, onInstall: () -> Unit) {
                 if (sub.isEmpty()) ReleaseNotes(r.notes, open) else Text(sub, fontSize = 12.sp, lineHeight = 17.sp, color = if (u.error.isEmpty()) AdeDim else AdeAmber, maxLines = 3)
             }
             if (u.progress == null) {
-                Text(if (u.error.isEmpty()) "更新" else "再试", Modifier.padding(start = 10.dp).clip(RoundedCornerShape(16.dp)).background(AdeBlue).clickable(onClick = onInstall).padding(horizontal = 14.dp, vertical = 7.dp), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = AdeBg)
+                Text(if (u.error.isEmpty()) "更新" else "再试", Modifier.padding(start = 10.dp).clip(RoundedCornerShape(16.dp)).background(AdeBlue).clickable(onClick = onInstall).padding(horizontal = 14.dp, vertical = 7.dp), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = AdeOnBlue)
                 Text("✕", Modifier.clickable { u.error = ""; u.hide() }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), fontSize = 13.sp, color = AdeDim)
             }
         }

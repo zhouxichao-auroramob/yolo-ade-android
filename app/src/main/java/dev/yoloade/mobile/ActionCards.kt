@@ -60,7 +60,7 @@ internal fun AttentionBanner(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF332413))
+            .background(AdeWarnBg)
             .border(1.dp, AdeAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -71,7 +71,7 @@ internal fun AttentionBanner(
                 val prefix = if (x.id == task.id) "" else "「${x.role.ifBlank { "子任务" }}」"
                 Text(
                     "$prefix${x.attention}",
-                    color = Color(0xFFFFDFAA),
+                    color = AdeText,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                     modifier = Modifier.weight(1f)
@@ -180,7 +180,7 @@ internal fun LiveActivityBar(
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF11192B))
+            .background(AdeCard)
             .then(if (hasProblem) Modifier.border(1.dp, AdeRed.copy(alpha = 0.55f), RoundedCornerShape(10.dp)) else Modifier)
             .then(if (canExpand) Modifier.clickable(onClick = onToggleExpand) else Modifier)
             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -281,7 +281,7 @@ private fun CardFrame(title: String, brief: String, color: Color, folded: Boolea
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF172036))
+            .background(AdeCard)
             .border(1.dp, color.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
     ) {
         Row(
@@ -471,7 +471,7 @@ internal fun AskingCard(
                     q.options.forEachIndexed { oi, opt ->
                         val selected = if (q.multi) oi in multiPick[qi].orEmpty() else singlePick[qi] == oi
                         Surface(
-                            color = if (selected) Color(0xFF243A68) else AdeCard,
+                            color = if (selected) AdeWash else AdeCard,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, if (selected) AdeBlue else AdeBorder),
                             modifier = Modifier.fillMaxWidth().alpha(if (tap.busy(group) && !selected) 0.38f else 1f).clickable(enabled = !working) {
@@ -490,7 +490,7 @@ internal fun AskingCard(
                         ) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(opt.label, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(opt.label, color = AdeText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                     if (opt.description.isNotBlank()) {
                                         Text(opt.description, color = AdeDim, fontSize = 12.sp, lineHeight = 16.sp)
                                     }
@@ -583,11 +583,11 @@ internal fun TodoCard(
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(opt.title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(opt.title, color = AdeText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                     if (opt.recommended) {
                                         Text(
                                             "推荐",
-                                            color = AdeBg,
+                                            color = AdeOnBlue,
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.background(AdeBlue, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp)
@@ -817,7 +817,7 @@ internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Uni
         var allFiles by remember(ran.first().at) { mutableStateOf(false) }
         (if (allFiles) edits else edits.take(6)).forEach { (e, ids) ->
             Row(
-                Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF11192B)).clickable { onEdit(e.path, ids) }.padding(horizontal = 10.dp, vertical = 7.dp),
+                Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(8.dp)).background(AdeCard).clickable { onEdit(e.path, ids) }.padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(e.path.substringAfterLast('/'), Modifier.weight(1f, fill = false), fontSize = 12.5.sp, color = AdeText, maxLines = 1, overflow = TextOverflow.Ellipsis)

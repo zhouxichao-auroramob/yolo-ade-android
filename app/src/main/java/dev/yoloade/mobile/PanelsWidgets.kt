@@ -57,7 +57,7 @@ internal fun UsageHudChip(
 ) {
     val active = usage.filter { it.windows.isNotEmpty() }
     Surface(
-        color = Color(0xFF131D30),
+        color = AdeCard,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, AdeBorder),
         modifier = Modifier.clickable(onClick = onClick)
@@ -109,9 +109,9 @@ internal fun ConversationHeader(s: MobileState, task: Task, parent: Task, shownS
         ) {
             Box(Modifier.size(7.dp).background(statusDotColor(shownStatus), CircleShape))
             Spacer(Modifier.width(7.dp))
-            Text(parent.title, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF1F5F9), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(parent.title, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = AdeText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Spacer(Modifier.width(6.dp))
-            Text(s.overview.projects.find { it.id == task.project }?.name.orEmpty(), fontSize = 12.sp, color = Color(0xFF64748B), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(s.overview.projects.find { it.id == task.project }?.name.orEmpty(), fontSize = 12.sp, color = AdeWeak, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (s.focusMode) {
             TextButton({ s.focusMode = false }) { Text("退出专注", color = AdeBlue, fontSize = 13.sp) }
@@ -121,7 +121,7 @@ internal fun ConversationHeader(s: MobileState, task: Task, parent: Task, shownS
         }
         Box {
             IconButton({ menu = true }, Modifier.size(40.dp)) { Icon(painterResource(R.drawable.ic_more_horiz), "更多", Modifier.size(22.dp), tint = AdeText) }
-            DropdownMenu(menu, { menu = false }, containerColor = Color(0xFF16203A)) {
+            DropdownMenu(menu, { menu = false }, containerColor = AdeCard) {
                 val item: @Composable (String, String?, () -> Unit) -> Unit = { label, sub, act ->
                     DropdownMenuItem(
                         text = {
@@ -196,7 +196,7 @@ internal fun SubTaskTabs(s: MobileState, parent: Task, roles: List<Task>, curren
                             if (t.id == parent.id) "主任务" else names[t.id].orEmpty(),
                             fontSize = 14.sp, lineHeight = 20.sp,
                             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (on) AdeBlue else Color(0xFFCBD5E1), maxLines = 1
+                            color = if (on) AdeBlue else AdeText, maxLines = 1
                         )
                     }
                     Box(Modifier.width(22.dp).height(2.dp).background(if (on) AdeBlue else Color.Transparent, RoundedCornerShape(1.dp)))
@@ -212,7 +212,7 @@ internal fun SubTaskTabs(s: MobileState, parent: Task, roles: List<Task>, curren
                     Icon(androidx.compose.material.icons.Icons.Default.KeyboardArrowDown, null, Modifier.size(20.dp), tint = AdeDim)
                     Text("$rest", fontSize = 13.sp, color = AdeDim)
                 }
-                DropdownMenu(open, { open = false }, containerColor = Color(0xFF16203A)) {
+                DropdownMenu(open, { open = false }, containerColor = AdeCard) {
                     roles.forEach { t ->
                         val st = s.overview.shownStatus(t)
                         DropdownMenuItem(
@@ -327,7 +327,7 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
             variants.forEach { v ->
                 val on = v.id == selectedVariant || (selectedVariant.isBlank() && v.id == cliModelInfo?.defaultVariant)
                 Surface(
-                    color = if (on) Color(0xFF21345B) else AdeCard,
+                    color = if (on) AdeWash else AdeCard,
                     shape = RoundedCornerShape(11.dp),
                     border = BorderStroke(1.dp, if (on) AdeBlue else AdeBorder),
                     modifier = Modifier.fillMaxWidth().clickable { selectedVariant = v.id }
@@ -507,7 +507,7 @@ internal fun TerminalPanel(
         fontFamily = FontFamily.Monospace,
         fontSize = 11.5.sp,
         lineHeight = 16.5.sp,
-        color = Color(0xFFD6E2FF),
+        color = AdeText,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 160.dp, max = 340.dp)

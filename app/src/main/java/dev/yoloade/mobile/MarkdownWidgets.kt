@@ -35,17 +35,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal val AdeBlue = Color(0xFF91AEFF)
-internal val AdeAmber = Color(0xFFFFBE57)
-internal val AdeGreen = Color(0xFF60DFA2)
-internal val AdeRed = Color(0xFFFF7A7A)
-internal val AdeDim = Color(0xFFACB7CE)
-internal val AdeText = Color(0xFFF1F4FC)
-internal val AdeCard = Color(0xFF151E30)
-internal val AdeSubtle = Color(0xFF202C42)
-internal val AdeCodeBg = Color(0xFF0D1422)
-internal val AdeBg = Color(0xFF0B101C)
-internal val AdeBorder = Color(0xFF2C3B57)
+internal val AdeBlue get() = Looks.now.blue
+internal val AdeAmber get() = Looks.now.amber
+internal val AdeGreen get() = Looks.now.green
+internal val AdeRed get() = Looks.now.red
+internal val AdeDim get() = Looks.now.dim
+internal val AdeText get() = Looks.now.text
+internal val AdeCard get() = Looks.now.card
+internal val AdeSubtle get() = Looks.now.subtle
+internal val AdeCodeBg get() = Looks.now.card
+internal val AdeBg get() = Looks.now.bg
+internal val AdeBorder get() = Looks.now.border
+internal val AdeWash get() = Looks.now.wash
+internal val AdeWeak get() = Looks.now.weak
+internal val AdeInline get() = Looks.now.code
+internal val AdeOnBlue get() = Looks.now.onBlue
+/** 提醒的底色：橙色淡淡盖在卡片上 */
+internal val AdeWarnBg get() = Looks.now.run { androidx.compose.ui.graphics.lerp(card, amber, 0.18f) }
 internal val AdeShape = RoundedCornerShape(16.dp)
 
 private val INLINE_TOKEN_RE = Regex(
@@ -54,7 +60,7 @@ private val INLINE_TOKEN_RE = Regex(
 
 private fun AnnotatedString.Builder.fileLink(label: String, target: String) {
     val path = target.removePrefix("file://").substringBefore('#')
-    val style = SpanStyle(fontFamily = FontFamily.Monospace, color = AdeBlue, background = Color(0xFF1B2942))
+    val style = SpanStyle(fontFamily = FontFamily.Monospace, color = AdeBlue, background = AdeInline)
     if (LocalFiles.isLocal(path)) {
         pushLink(LinkAnnotation.Clickable("file", TextLinkStyles(style.copy(textDecoration = TextDecoration.Underline))) { LocalFiles.open?.invoke(path) })
     } else pushStyle(style)
@@ -120,16 +126,16 @@ internal fun buildInlineMarkdown(text: String): AnnotatedString = buildAnnotated
             // 代码样式里写的是电脑上的文件路径（汇报、日志）：点了在手机上打开
             m.groupValues[1].isNotEmpty() && LocalFiles.isLocal(m.groupValues[1]) -> {
                 val path = m.groupValues[1].trim()
-                pushLink(LinkAnnotation.Clickable("file", TextLinkStyles(SpanStyle(fontFamily = FontFamily.Monospace, color = AdeBlue, background = Color(0xFF1B2942), textDecoration = TextDecoration.Underline))) { LocalFiles.open?.invoke(path) })
+                pushLink(LinkAnnotation.Clickable("file", TextLinkStyles(SpanStyle(fontFamily = FontFamily.Monospace, color = AdeBlue, background = AdeInline, textDecoration = TextDecoration.Underline))) { LocalFiles.open?.invoke(path) })
                 append(" $path ")
                 pop()
             }
             m.groupValues[1].isNotEmpty() && RunCmd.run != null && RunCmd.isInlineCmd(m.groupValues[1]) -> {
                 val cmd = m.groupValues[1].trim()
-                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0xFF1C2A40), color = Color(0xFFBDD2FF), fontSize = 13.sp))
+                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = AdeInline, color = AdeText, fontSize = 13.sp))
                 append("\u2009$cmd\u2009")
                 pop()
-                pushLink(LinkAnnotation.Clickable("run", TextLinkStyles(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = AdeBlue, background = Color(0xFF1B2942)))) { RunCmd.run?.invoke(cmd) })
+                pushLink(LinkAnnotation.Clickable("run", TextLinkStyles(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = AdeBlue, background = AdeInline))) { RunCmd.run?.invoke(cmd) })
                 append(" ! ")
                 pop()
             }
@@ -137,8 +143,8 @@ internal fun buildInlineMarkdown(text: String): AnnotatedString = buildAnnotated
                 pushStyle(
                     SpanStyle(
                         fontFamily = FontFamily.Monospace,
-                        background = Color(0xFF1C2A40),
-                        color = Color(0xFFBDD2FF),
+                        background = AdeInline,
+                        color = AdeText,
                         fontSize = 13.sp
                     )
                 )
@@ -146,7 +152,7 @@ internal fun buildInlineMarkdown(text: String): AnnotatedString = buildAnnotated
                 pop()
             }
             m.groupValues[2].isNotEmpty() -> {
-                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White))
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = AdeText))
                 append(m.groupValues[2])
                 pop()
             }
@@ -207,7 +213,7 @@ internal fun MarkdownContent(
                         text = buildInlineMarkdown(block.text),
                         fontSize = size,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = AdeText,
                         lineHeight = (size.value + 6).sp,
                         modifier = Modifier.padding(top = 2.dp)
                     )
@@ -218,7 +224,7 @@ internal fun MarkdownContent(
                         text = buildInlineMarkdown(block.lines.joinToString("\n")),
                         fontSize = 14.5.sp,
                         lineHeight = 21.sp,
-                        color = Color(0xFFE2E8F0)
+                        color = AdeText
                     )
                 }
 
@@ -233,7 +239,7 @@ internal fun MarkdownContent(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF131D30))
+                                .background(AdeCard)
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -271,7 +277,7 @@ internal fun MarkdownContent(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.5.sp,
                             lineHeight = 19.sp,
-                            color = Color(0xFFD8E4FF),
+                            color = AdeText,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
@@ -309,7 +315,7 @@ internal fun MarkdownContent(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF11192B))
+                            .background(AdeCard)
                             .padding(vertical = 8.dp, horizontal = 10.dp)
                     ) {
                         Box(
@@ -337,20 +343,20 @@ internal fun MarkdownContent(
                             .clip(RoundedCornerShape(8.dp))
                             .border(1.dp, AdeBorder, RoundedCornerShape(8.dp))
                     ) {
-                        Row(Modifier.background(Color(0xFF1B2740))) {
+                        Row(Modifier.background(AdeSubtle)) {
                             block.headers.forEach { cell ->
                                 Text(
                                     text = buildInlineMarkdown(cell),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
+                                    color = AdeText,
                                     modifier = Modifier.widthIn(min = 84.dp, max = 180.dp).padding(8.dp, 6.dp)
                                 )
                             }
                         }
                         block.rows.forEachIndexed { idx, row ->
                             HorizontalDivider(color = AdeBorder)
-                            Row(Modifier.background(if (idx % 2 == 0) AdeCodeBg else Color(0xFF111A2B))) {
+                            Row(Modifier.background(if (idx % 2 == 0) AdeCodeBg else AdeCard)) {
                                 for (col in block.headers.indices) {
                                     Text(
                                         text = buildInlineMarkdown(row.getOrElse(col) { "" }),
@@ -417,7 +423,7 @@ internal fun MessageBubble(
             )
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Surface(color = Color(0xFF1B2B4B), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, AdeBorder)) {
+                Surface(color = AdeWash, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, AdeBorder)) {
                     Text(
                         msg.text,
                         fontFamily = FontFamily.Monospace,
@@ -446,7 +452,7 @@ internal fun MessageBubble(
 
         "skill" -> {
             val name = extractSkillName(msg.text)
-            Surface(color = Color(0xFF172238), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, AdeBorder)) {
+            Surface(color = AdeCard, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, AdeBorder)) {
                 Text(
                     "用了技能「$name」",
                     fontSize = 12.sp,
@@ -484,7 +490,7 @@ internal fun MessageBubble(
                             else -> AdeDim
                         }
                         Surface(
-                            color = Color(0xFF152036),
+                            color = AdeCard,
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, chipColor.copy(alpha = 0.4f)),
                             modifier = Modifier.clickable { onOpenShortId(chip.shortId) }
@@ -543,7 +549,7 @@ internal fun MessageBubble(
                         .padding(top = 3.dp)
                         .widthIn(max = 560.dp)
                         .clip(RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp))
-                        .background(Color(0xFF1F3257))
+                        .background(AdeWash)
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                     else Modifier.padding(top = 3.dp).fillMaxWidth()
                 ) {
@@ -566,7 +572,7 @@ internal fun MessageBubble(
 
 
 private val MENTION_RE = Regex("@「[^」\\n]{1,60}」")
-private val MENTION_STYLE = androidx.compose.ui.text.SpanStyle(color = AdeBlue, background = AdeBlue.copy(alpha = 0.18f), fontWeight = FontWeight.Medium)
+private val MENTION_STYLE get() = androidx.compose.ui.text.SpanStyle(color = AdeBlue, background = AdeBlue.copy(alpha = 0.18f), fontWeight = FontWeight.Medium)
 
 /** @「任务」：蓝字蓝底的一块（发出去的话里、输入框里一样） */
 internal fun withMentionMarks(t: androidx.compose.ui.text.AnnotatedString): androidx.compose.ui.text.AnnotatedString {

@@ -20,7 +20,7 @@ enum class Panel {
     Tasks, Tags, EditTags, New, Help, Disconnect,
     Perm, Translate, Target, Stash, Context, Away,
     ModelPicker, CrossReview, Usage, Terminal, TaskMenu, FileView,
-    Handoff, NewProject, CliVersions, Order, Stats, Schedules, Diff
+    Handoff, NewProject, CliVersions, Order, Looks, Trash, Stats, Schedules, Diff
 }
 
 enum class ModelPickerMode { Task, Kid, ReviewSpec, CrossReview }
@@ -102,7 +102,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
             signedIn = bridge.restore()
             device = bridge.chosenDevice
             // 先摆上次看到的，再去连电脑
-            if (signedIn) bridge.savedOverview(device)?.let { overview = it }
+            if (signedIn) bridge.savedOverview(device)?.let { overview = edits.take(it) }
             restoring = false
         }
     }
@@ -275,6 +275,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         streamKey++
         device = id
         bridge.chosenDevice = id
+        edits.clear()
         overview = Overview(emptyList(), emptyList())
         drafts.clear()
         draftAt.clear()
@@ -292,7 +293,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         openTask("")
         if (id.isNotEmpty()) viewModelScope.launch {
             val old = bridge.savedOverview(id)
-            if (device == id && !online && overview.projects.isEmpty() && old != null) overview = old
+            if (device == id && !online && overview.projects.isEmpty() && old != null) overview = edits.take(old)
         }
     }
 
@@ -373,7 +374,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
                         error = "${devices[device] ?: "你选的电脑"} 暂时连不上，显示的是上次的内容；要看别的电脑去「设置 → 切换电脑」"
                     } else {
                         if (device.isEmpty()) { device = update.device; bridge.chosenDevice = update.device }
-                        overview = update.overview
+                        overview = edits.take(update.overview)
                         if (id.isNotEmpty() && selected == null && id == justCreated.first && System.currentTimeMillis() - justCreated.second < 60_000) {
                             // 刚建好，电脑的列表还没轮到它：等着，别当成「任务不在了」退回首页
                             detail = update.detail
@@ -410,6 +411,33 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         tap.start(key)
         block()
         if (!working) tap.clear(key)
+    }
+
+    private val edits = Edits()
+
+    /** 先改好给你看，再告诉电脑；没改成就恢复原样并说一声。不占着别的按钮 */
+    private fun quick(done: String, change: (Overview) -> Overview, body: org.json.JSONObject, key: String = "") {
+        val to = device
+        val e = edits.begin(key, change)
+        overview = edits.show()
+        panel = null
+        notice = done
+        viewModelScope.launch {
+            try {
+                bridge.writeFull(to, body)
+                edits.end(e, true)
+            } catch (c: CancellationException) { throw c } catch (x: Exception) {
+                edits.end(e, false)
+                if (device == to) overview = edits.show()
+                notice = if (x is Rejected) "没改成，恢复原样了：${x.message}" else "网络断了，不确定改没改成，等下以列表为准"
+            }
+        }
+    }
+
+    fun setTags(id: String, typed: String) {
+        if (!online || id.isEmpty()) return
+        quick(text(R.string.tags_saved), tagged(id, tagsOf(typed)), writeBody("tags", id).put("text", tagsOf(typed).joinToString(" ")))
+        tag = ""
     }
 
     private fun launchAction(block: suspend () -> Unit) {
@@ -503,10 +531,16 @@ class MobileState(app: Application) : AndroidViewModel(app) {
 
     /** 任务菜单：改名 / 归档 / 删掉 / 换一家接着做（跟电脑上任务菜单一样） */
     fun taskAction(action: String, id: String, text: String = "", spec: ModelSpec? = null) {
-        if (working || !online || id.isEmpty()) return
+        if (!online || id.isEmpty()) return
+        val body = writeBody(action, id).put("text", text)
+        when (action) {
+            "rename" -> return quick("改好了", renamed(id, text), body)
+            "move" -> return quick("移过去了，对话都在，还在原来的目录里干活", moved(id, text), body.put("project", text))
+            "archive" -> { openTask(""); return quick("归档了，电脑上还能找回", gone(id), body) }
+            "remove" -> { openTask(""); return quick("删掉了，7 天内能在「设置 → 回收站」恢复", gone(id), body, "gone:$id") }
+        }
+        if (working) return
         launchAction {
-            val body = org.json.JSONObject().put("action", action).put("id", id).put("requestId", UUID.randomUUID().toString()).put("text", text)
-            if (action == "move") body.put("project", text)
             if (spec != null) body.put(
                 "spec",
                 org.json.JSONObject().put("cli", spec.cli)
@@ -516,10 +550,6 @@ class MobileState(app: Application) : AndroidViewModel(app) {
             val r = bridge.writeFull(device, body)
             panel = null
             when (action) {
-                "rename" -> notice = "改好了"
-                "move" -> notice = "移过去了，对话都在，还在原来的目录里干活"
-                "archive" -> { notice = "归档了，电脑上还能找回"; openTask("") }
-                "remove" -> { notice = "删掉了"; openTask("") }
                 "switch_vendor" -> { notice = "换好了，新任务读了交接接着做"; openTask(r.optString("id")) }
             }
         }
@@ -609,21 +639,14 @@ class MobileState(app: Application) : AndroidViewModel(app) {
 
     /** 项目顺序：写回电脑左栏（两边一样） */
     fun setProjectOrder(ids: List<String>) {
-        if (working || !online) return
-        launchAction {
-            bridge.writeFull(device, org.json.JSONObject().put("action", "set_order").put("id", "rail").put("requestId", UUID.randomUUID().toString()).put("ids", org.json.JSONArray(ids)))
-            notice = "顺序排好了，电脑上也一样"
-        }
+        if (!online) return
+        quick("顺序排好了，电脑上也一样", ordered(ids), writeBody("set_order", "rail").put("ids", org.json.JSONArray(ids)))
     }
 
     /** 置顶 / 取消置顶（任务或项目） */
     fun setPin(kind: String, id: String, on: Boolean) {
-        if (working || !online || id.isEmpty()) return
-        launchAction {
-            bridge.writeFull(device, org.json.JSONObject().put("action", "pin").put("id", id).put("requestId", UUID.randomUUID().toString()).put("text", kind).put("on", on))
-            panel = null
-            notice = if (on) "置顶了" else "取消置顶了"
-        }
+        if (!online || id.isEmpty()) return
+        quick(if (on) "置顶了" else "取消置顶了", pinnedAs(kind, id, if (on) System.currentTimeMillis() else 0L), writeBody("pin", id).put("text", kind).put("on", on))
     }
 
     // 接待：(哪个接待, 内容)；常联系的人；按名字搜到的
@@ -818,8 +841,8 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         }
     }
     fun renameProject(id: String, name: String) {
-        if (working || !online) return
-        launchAction { bridge.writeFull(device, writeBody("rename_project", id).put("text", name)); notice = "改好了" }
+        if (!online) return
+        quick("改好了", projectRenamed(id, name), writeBody("rename_project", id).put("text", name))
     }
 
     // Codex 免费重置：只有一次机会，界面上要再确认一次才发
@@ -850,14 +873,46 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     }
 
     // 使用说明：电脑上那一页
-    fun openGuide() {
-        fileView = FileContent("使用说明", "", "", loading = true)
+    /** 回收站：删掉的任务；null 是还在读 */
+    internal var trash by mutableStateOf<List<Trashed>?>(null)
+    var trashErr by mutableStateOf("")
+    fun openTrash() {
+        trash = null; trashErr = ""; panel = Panel.Trash
+        val dev = device
+        viewModelScope.launch {
+            try { val l = parseTrash(ask(org.json.JSONObject().put("action", "trash"))); if (dev == device) trash = l }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { trashErr = e.message ?: "没取到" }
+        }
+    }
+    internal fun restore(t: Trashed) {
+        if (!online) return
+        val dev = device
+        trash = trash?.filter { it.id != t.id }
+        viewModelScope.launch {
+            try {
+                bridge.writeFull(dev, writeBody("trash_restore", t.id))
+                if (dev == device) overview = edits.drop("gone:${t.id}")
+                notice = "恢复了「${t.title.take(20)}」"
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                if (dev == device && trash?.none { it.id == t.id } == true) trash = (trash.orEmpty() + t).sortedByDescending { it.at }
+                notice = "恢复失败：${e.message ?: "网络断了"}"
+            }
+        }
+    }
+
+    fun openGuide() = openPage("guide", "使用说明")
+
+    /** 电脑上现成的一页（使用说明、我的习惯），按手机现在的外观配色 */
+    fun openPage(action: String, name: String) {
+        fileView = FileContent(name, "", "", loading = true)
         panel = Panel.FileView
         viewModelScope.launch {
             fileView = try {
-                val r = ask(org.json.JSONObject().put("action", "guide"))
-                FileContent("使用说明", r.optString("kind"), r.optString("text"))
-            } catch (e: Exception) { FileContent("使用说明", "error", e.message ?: "打不开") }
+                val r = ask(org.json.JSONObject().put("action", action).put("look", Looks.now.id))
+                val l = Looks.now
+                FileContent(name, r.optString("kind"), if (action == "habits_page") inLook(r.optString("text"), l) else r.optString("text"))
+            } catch (e: Exception) { FileContent(name, "error", e.message ?: "打不开") }
         }
     }
 

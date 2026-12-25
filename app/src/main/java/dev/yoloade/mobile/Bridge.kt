@@ -42,7 +42,9 @@ data class Project(
     /** 置顶的时间（毫秒），0 是没置顶 */
     val pinned: Long = 0L,
     /** 在电脑左栏里排第几（你排的顺序） */
-    val order: Int = Int.MAX_VALUE
+    val order: Int = Int.MAX_VALUE,
+    /** 电脑左栏里这个项目上面有条分割线：线上的字（可以没字），null 是没有线 */
+    val divider: String? = null
 )
 
 data class JobCmd(val cmd: String, val secs: Long, val pid: Long = 0, val service: Boolean = false, val who: String = "")
@@ -636,7 +638,8 @@ class Bridge(private val context: Context) {
                 pathDisplay = it.string("pathDisplay"),
                 status = it.string("status"),
                 pinned = it.optLong("pinned", 0L),
-                order = it.optLong("order", Int.MAX_VALUE.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                order = it.optLong("order", Int.MAX_VALUE.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                divider = if (it.isNull("divider")) null else it.optString("divider")
             )
         }.orEmpty()
         val tasks = data.optJSONArray("tasks")?.items { row ->

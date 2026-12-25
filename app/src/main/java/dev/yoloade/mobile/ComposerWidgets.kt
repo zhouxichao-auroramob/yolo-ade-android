@@ -68,7 +68,7 @@ internal fun SlashCommandPopup(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF141E32))
+            .background(AdeCard)
             .border(1.dp, AdeBorder, RoundedCornerShape(14.dp))
     ) {
         filtered.forEachIndexed { idx, cmd ->
@@ -236,10 +236,10 @@ internal fun ConversationComposer(
                     val isSug = q == sug
                     Text(
                         if (isSug) "✦ $q" else q, fontSize = 12.5.sp, maxLines = 1,
-                        color = if (isSug) AdeBlue else Color(0xFFCBD5E1),
+                        color = if (isSug) AdeBlue else AdeText,
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (isSug) AdeBlue.copy(alpha = 0.14f) else Color(0xFF182337))
+                            .background(if (isSug) AdeBlue.copy(alpha = 0.14f) else AdeSubtle)
                             .combinedClickable(
                                 enabled = s.online && !s.working,
                                 // 点了就发；想先改一下的长按
@@ -296,7 +296,7 @@ internal fun ConversationComposer(
         ) {
             Box(Modifier.size(40.dp, 44.dp).clip(RoundedCornerShape(12.dp)).clickable { tray = if (tray == "tools") null else "tools" }, contentAlignment = Alignment.Center) {
                 if (s.uploading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = AdeBlue, strokeWidth = 2.dp)
-                else Icon(painterResource(R.drawable.ic_add_circle), "工具", Modifier.size(23.dp), tint = if (tray == "tools") AdeBlue else Color(0xFFCBD5E1))
+                else Icon(painterResource(R.drawable.ic_add_circle), "工具", Modifier.size(23.dp), tint = if (tray == "tools") AdeBlue else AdeText)
             }
             Spacer(Modifier.width(2.dp))
             Row(
@@ -304,7 +304,7 @@ internal fun ConversationComposer(
                     .weight(1f)
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF182337))
+                    .background(AdeSubtle)
                     .border(1.dp, if (draft.isNotBlank()) AdeBlue.copy(alpha = 0.5f) else Color.Transparent, RoundedCornerShape(16.dp)),
                 verticalAlignment = Alignment.Bottom
             ) {
@@ -494,8 +494,8 @@ private fun ToolTile(icon: Int, label: String, enabled: Boolean = true, highligh
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF182337)), contentAlignment = Alignment.Center) {
-            Icon(painterResource(icon), label, Modifier.size(22.dp), tint = if (highlight) AdeBlue else if (enabled) Color(0xFFCBD5E1) else AdeDim)
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(AdeSubtle), contentAlignment = Alignment.Center) {
+            Icon(painterResource(icon), label, Modifier.size(22.dp), tint = if (highlight) AdeBlue else if (enabled) AdeText else AdeDim)
         }
         Text(label, fontSize = 12.sp, color = if (enabled) AdeDim else AdeDim.copy(alpha = 0.5f), maxLines = 1, modifier = Modifier.padding(top = 4.dp))
     }
@@ -524,7 +524,7 @@ private fun ComposerPill(
     onClick: () -> Unit
 ) {
     Surface(
-        color = if (active) accent.copy(alpha = 0.16f) else Color(0xFF1A253C),
+        color = if (active) accent.copy(alpha = 0.16f) else AdeSubtle,
         shape = RoundedCornerShape(999.dp),
         border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.6f) else AdeBorder),
         modifier = Modifier.clickable(onClick = onClick)
@@ -588,7 +588,7 @@ internal fun MentionPopup(s: MobileState, task: Task, draft: String) {
         .take(6)
     if (list.isEmpty()) return
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF182337)).border(1.dp, AdeBorder, RoundedCornerShape(14.dp)).padding(vertical = 4.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(14.dp)).background(AdeSubtle).border(1.dp, AdeBorder, RoundedCornerShape(14.dp)).padding(vertical = 4.dp)
     ) {
         Text("提到哪个任务（它的结论会一起发过去）", Modifier.padding(horizontal = 14.dp, vertical = 6.dp), fontSize = 11.5.sp, color = AdeDim)
         list.forEach { t ->
@@ -619,7 +619,7 @@ internal fun VoiceCapsule(text: String, level: Float, cancelling: Boolean) {
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(if (cancelling) AdeRed.copy(alpha = 0.22f) else Color(0xF00E121C))
+            .background(if (cancelling) AdeRed.copy(alpha = 0.22f) else AdeCard)
             .border(1.dp, if (cancelling) AdeRed.copy(alpha = 0.6f) else AdeBorder, RoundedCornerShape(22.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -631,7 +631,7 @@ internal fun VoiceCapsule(text: String, level: Float, cancelling: Boolean) {
             for (i in 0 until bars) {
                 val shape = 1f - kotlin.math.abs(i - (bars - 1) / 2f) / bars * 1.4f
                 val h = (4f + level * 20f * shape * (0.6f + seed.nextFloat() * 0.4f)).coerceAtLeast(3f) * density
-                drawRoundRect(Color.White.copy(alpha = 0.9f), topLeft = androidx.compose.ui.geometry.Offset(i * w + w * 0.2f, (size.height - h) / 2), size = androidx.compose.ui.geometry.Size(w * 0.6f, h), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.3f))
+                drawRoundRect(AdeBlue, topLeft = androidx.compose.ui.geometry.Offset(i * w + w * 0.2f, (size.height - h) / 2), size = androidx.compose.ui.geometry.Size(w * 0.6f, h), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.3f))
             }
         }
         Spacer(Modifier.width(10.dp))
