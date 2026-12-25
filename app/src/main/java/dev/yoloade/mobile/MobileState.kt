@@ -23,7 +23,7 @@ enum class Panel {
     Handoff, NewProject, CliVersions, Order, Looks, Trash, Stats, Schedules, Diff
 }
 
-enum class ModelPickerMode { Task, Kid, ReviewSpec, CrossReview }
+enum class ModelPickerMode { Task, Kid, ReviewSpec, CrossReview, Reception }
 
 data class StashEntry(val text: String, val at: Long)
 
@@ -1034,6 +1034,16 @@ class MobileState(app: Application) : AndroidViewModel(app) {
             if (keyAtStart != streamKey) return@launchAction
             panel = null
             notice = "已更新模型设置"
+        }
+    }
+
+    /** 接待回消息用的模型；null 是改回跟主任务 */
+    fun setReceptionModel(id: String, spec: ModelSpec?) {
+        if (working || !online) return
+        launchAction {
+            notice = bridge.ask(device, writeBody("reception_model", id).put("spec", spec?.let { JSONObject().put("model", it.model).put("effort", it.effort) } ?: JSONObject.NULL), 40_000).optString("text")
+            panel = null
+            loadReception(id)
         }
     }
 

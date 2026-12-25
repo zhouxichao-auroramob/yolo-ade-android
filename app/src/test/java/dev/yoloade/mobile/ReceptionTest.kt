@@ -21,6 +21,17 @@ class ReceptionTest {
         assertEquals(listOf("ask" to "q2"), todo.map { it.kind to it.id })
     }
 
+    @Test fun whatIPostInAGroupStaysInThatGroupAndCanBeHandedOver() {
+        val g = msg("om_1", 10, sender = "小王").copy(group = true, chatId = "c1", chatTitle = "示例群")
+        val mine = msg("om_2", 20, owner = true).copy(group = true, chatId = "c1", chatTitle = "示例群", quotes = listOf("小王" to "进展"))
+        val sent = msg("s3", 30, owner = true, to = "示例群").copy(group = true)
+        val chats = receptionChats(data(listOf(g, mine, sent)))
+        assertEquals(listOf("示例群" to 3), chats.map { it.name to it.data.feed.size })
+        val rows = receptionRows(chats[0].data).first
+        assertEquals(listOf(true, true, false), rows.map { it.canMove })
+        assertEquals("进展", rows[1].quotes[0].second)
+    }
+
     @Test fun aCardChoiceIsFoldedIntoTheMessageItAnswers() {
         val (rows, _) = receptionRows(data(listOf(msg("a", 10), msg("sys", 20, choice = "同意", from = "a", owner = true))))
         assertEquals(listOf("a"), rows.map { it.id })
@@ -66,6 +77,9 @@ class ReceptionTest {
             "asks":[{"id":"q","at":12,"text":"开几台？","options":["一台"],"from":"om_a","who":"小王","state":"open","reply":"接口已经好了","todo":true}]}"""))
         val (rows, todo) = receptionRows(d)
         assertEquals(listOf("查日志" to true, "跑测试" to false), rows[0].doing.map { it.first to it.third }); assertEquals(4, rows[0].count)
-        assertEquals("接口已经好了", todo[0].reply); assertEquals(true, todo[0].mine)
+        assertEquals("接口已经好了", todo[0].reply); assertEquals("job", todo[0].kind)
+        // 定完在办的：不催我，状态写「在办」
+        assertEquals("在办", receptionRows(d.copy(feed = d.feed.map { it.copy(state = "done") })).first[0].status)
+        assertEquals(0 to true, receptionChats(d)[0].let { it.wait to it.busy })
     }
 }

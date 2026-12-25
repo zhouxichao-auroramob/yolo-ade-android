@@ -250,15 +250,17 @@ internal fun subTaskNames(roles: List<Task>): Map<String, String> {
 internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
     val models = s.overview.models
     val mode = s.modelPickerMode
-    val canSwitchCli = mode != ModelPickerMode.Task
+    val canSwitchCli = mode != ModelPickerMode.Task && mode != ModelPickerMode.Reception
 
     val initialSpec = when (mode) {
         ModelPickerMode.Task -> ModelSpec(task.cli.ifBlank { "claude" }, task.model, task.effort)
         ModelPickerMode.Kid -> s.detail?.kidSpec ?: ModelSpec(task.cli.ifBlank { "claude" }, task.model, task.effort)
         ModelPickerMode.ReviewSpec -> s.detail?.reviewSpec ?: ModelSpec(if (task.cli == "codex") "claude" else "codex", "", "high")
         ModelPickerMode.CrossReview -> s.reviewDraftSpec ?: ModelSpec(if (task.cli == "codex") "claude" else "codex", "", "high")
+        ModelPickerMode.Reception -> s.reception?.takeIf { it.first == task.id }?.second?.spec ?: ModelSpec("claude", "", "")
     }
 
+    val reception = s.reception?.takeIf { it.first == task.id }?.second
     var selectedCli by remember(mode, task.id) { mutableStateOf(initialSpec.cli) }
     val cliModelInfo = models.find { it.cli == selectedCli }
     var selectedVariant by remember(selectedCli, mode, task.id) {
@@ -365,6 +367,13 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
                 modifier = Modifier.weight(1f)
             ) { TapLabel(s.tap, "model/follow") { Text("跟随主 agent", fontSize = 13.sp) } }
 
+            ModelPickerMode.Reception -> if (reception?.own == true) OutlinedButton(
+                onClick = { s.act("model/follow") { s.setReceptionModel(task.id, null) } },
+                enabled = s.online && !s.working,
+                shape = AdeShape,
+                modifier = Modifier.weight(1f)
+            ) { TapLabel(s.tap, "model/follow") { Text("跟主任务", fontSize = 13.sp) } }
+
             ModelPickerMode.ReviewSpec -> {
                 OutlinedButton(
                     onClick = { s.setReviewOff(task.id, true); close() },
@@ -385,6 +394,7 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
                     ModelPickerMode.ReviewSpec -> {
                         s.setReviewSpec(task.id, spec)
                     }
+                    ModelPickerMode.Reception -> s.setReceptionModel(task.id, spec)
                     ModelPickerMode.CrossReview -> Unit
                 } }
             },

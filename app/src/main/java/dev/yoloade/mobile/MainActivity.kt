@@ -1038,6 +1038,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                     ModelPickerMode.Kid -> "子任务模型"
                     ModelPickerMode.ReviewSpec -> "自动交叉评审模型"
                     ModelPickerMode.CrossReview -> "选择评审模型"
+                    ModelPickerMode.Reception -> "回消息用的模型"
                 }
                 Panel.CrossReview -> "交叉评审"
                 Panel.Usage -> "各账号用量"

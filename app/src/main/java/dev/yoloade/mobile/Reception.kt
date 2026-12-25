@@ -46,24 +46,28 @@ data class RcMsg(
     /** 你在消息卡片上选的：答案、它回答的是哪条 */
     val choice: String = "", val choiceFrom: String = "", val chatId: String = "",
     /** 你让它去办的（交给了主任务），以及是在哪个会话里说的 */ val passed: Boolean = false, val chat: String = "", val chatName: String = "",
-    /** 还在处理的：一共做了几步、最近几步（说明, 几点开始, 做完没有） */ val count: Int = 0, val steps: List<Triple<String, Long, Boolean>> = emptyList()
+    /** 还在处理的：一共做了几步、最近几步（说明, 几点开始, 做完没有） */ val count: Int = 0, val steps: List<Triple<String, Long, Boolean>> = emptyList(),
+    val chatTitle: String = "", /** 引用的消息（谁, 内容） */ val quotes: List<Pair<String, String>> = emptyList()
 )
 data class RcAsk(
     val id: String, val at: Long, val text: String, val why: String, val options: List<Pair<String, String>>, val from: String, val who: String,
     val state: String, val answer: String, val doneAt: Long,
-    /** 定完会一起回给对方的；要你动手去办的 */ val reply: String = "", val todo: Boolean = false
+    /** 定完会一起回给对方的；定完交给主任务在办的 */ val reply: String = "", val todo: Boolean = false
 )
 data class RcData(
     val name: String, val bot: String, val duty: String, val on: Boolean, val running: Boolean, val err: String,
-    val feed: List<RcMsg>, val asks: List<RcAsk>
+    val feed: List<RcMsg>, val asks: List<RcAsk>,
+    /** 回消息用的模型（老版本电脑不给，就是空的）；own 是单独选过的 */
+    val spec: ModelSpec? = null, val own: Boolean = false,
+    /** 能转交给哪几个接待（编号, 名字） */ val targets: List<Pair<String, String>> = emptyList()
 )
 data class RcPerson(val name: String, val avatar: String)
 
 /** 一条消息后面的一步。kind：pend 先回一句 / done 回复 / me 你亲自回的（这三种在右边）/ note 问你、你定、你批的（中间一行小字，点开看全文） */
 data class RcStep(val who: String, val label: String, val text: String, val at: Long, val kind: String)
-data class RcRow(val id: String, val own: Boolean, val name: String, val place: String, val at: Long, val status: String, val text: String, val steps: List<RcStep>, /** 它正在做的几步 */ val doing: List<Triple<String, Long, Boolean>> = emptyList(), val count: Int = 0)
+data class RcRow(val id: String, val own: Boolean, val name: String, val place: String, val at: Long, val status: String, val text: String, val steps: List<RcStep>, /** 它正在做的几步 */ val doing: List<Triple<String, Long, Boolean>> = emptyList(), val count: Int = 0, val quotes: List<Pair<String, String>> = emptyList(), val canMove: Boolean = false)
 /** 要你处理的一件：ask 要你定 / approve 要你批 / sent 转到消息里了 / fyi 告诉你一声 */
-data class RcTodo(val kind: String, val id: String, val who: String, val title: String, val why: String, val options: List<Pair<String, String>>, val approval: RcApproval? = null, val reply: String = "", val mine: Boolean = false)
+data class RcTodo(val kind: String, val id: String, val who: String, val title: String, val why: String, val options: List<Pair<String, String>>, val approval: RcApproval? = null, val reply: String = "")
 
 /** 一个人一个会话、一个群一个会话，跟电脑上一样。data 只留这个会话的消息和要定的事 */
 data class RcChat(val key: String, val name: String, val group: Boolean, val at: Long, val text: String, val wait: Int, val busy: Boolean, val data: RcData)
@@ -79,13 +83,16 @@ fun receptionChats(d: RcData): List<RcChat> {
     d.feed.forEach { if (it.sender.isNotEmpty()) names[it.senderId] = it.sender }
     d.asks.forEach { a -> byId[a.from]?.let { if (a.who.isNotEmpty() && !it.fromOwner) names.putIfAbsent(it.senderId, a.who) } }
     fun nameOf(m: RcMsg) = m.sender.ifEmpty { names[m.senderId].orEmpty() }.ifEmpty { "同事" }
+    // 往群里发的记的是群名，收到的记的是群号：归到同一个会话
+    val titles = d.feed.filter { it.group && it.chatId.isNotEmpty() && it.chatTitle.isNotEmpty() }.associate { "g:" + it.chatId to it.chatTitle }
     val chats = LinkedHashMap<String, Box>()
     fun box(key: String, name: String, group: Boolean = false) = chats.getOrPut(key) { Box(key, name, group) }
     fun of(m: RcMsg, deep: Int = 0): Box {
         val src = byId[m.choiceFrom]
         if (src != null && src.id != m.id && deep < 9) return of(src, deep + 1)
         if (m.chat.isNotEmpty() && m.chat != "me") return box(m.chat, m.chatName, m.chat.startsWith("g:"))
-        if (m.fromOwner) return if (m.to.isNotEmpty()) box("p:" + m.to, m.to) else box("me", "你和接待")
+        if (m.fromOwner && m.group) (titles.entries.find { it.value == m.to }?.key ?: ("g:" + m.chatId).takeIf { m.to.isEmpty() && m.chatId.isNotEmpty() })?.let { return box(it, "", true) }
+        if (m.fromOwner) return if (m.to.isNotEmpty()) box((if (m.group) "g:" else "p:") + m.to, m.to, m.group) else box("me", "你和接待")
         if (m.group) return box("g:" + m.chatId, "", true).also { it.who.add(nameOf(m)) }
         return box("p:" + nameOf(m), nameOf(m))
     }
@@ -100,10 +107,10 @@ fun receptionChats(d: RcData): List<RcChat> {
         val who = a.who.takeIf { it.isNotEmpty() && it !in setOf("主人", "用户", "你", "同事") }
         val h = byId[a.from]?.let { of(it) } ?: who?.let { w -> chats["p:$w"] ?: chats.values.find { w in it.who } ?: box("p:$w", w) } ?: box("me", "你和接待")
         h.asks.add(a)
-        if (a.state != "done") { if (a.state != "fyi") h.wait++; h.seen(a.at, a.text) } else if (h.text.isEmpty()) h.seen(a.at, a.text)
+        if (a.state != "done") { if (a.todo) h.busy = true else if (a.state != "fyi") h.wait++; h.seen(a.at, a.text) } else if (h.text.isEmpty()) h.seen(a.at, a.text)
     }
     return chats.values.sortedByDescending { it.at }.map { h ->
-        RcChat(h.key, if (h.group && h.who.isNotEmpty()) h.who.take(3).joinToString("、") + if (h.who.size > 3) "…" else "" else h.name, h.group, h.at, h.text, h.wait, h.busy, d.copy(feed = h.feed, asks = h.asks))
+        RcChat(h.key, titles[h.key] ?: if (h.group && h.name.isEmpty() && h.who.isEmpty()) "群聊" else if (h.group && h.who.isNotEmpty()) h.who.take(3).joinToString("、") + if (h.who.size > 3) "…" else "" else h.name, h.group, h.at, h.text, h.wait, h.busy, d.copy(feed = h.feed, asks = h.asks))
     }
 }
 
@@ -126,7 +133,7 @@ fun receptionRows(d: RcData): Pair<List<RcRow>, List<RcTodo>> {
     fun short(t: String) = t.lineSequence().first().let { if (it.length > 24) it.take(24) + "…" else it }
     fun asked(a: RcAsk) = listOf(RcStep("", "问了你：${short(a.text)} → 你定了：${short(a.answer)}", a.text + if (a.why.isNotEmpty()) "\n${a.why}" else "", if (a.doneAt > 0) a.doneAt else a.at, "note"))
     val rows = d.feed.filterNot { it.choice.isNotEmpty() && it.choiceFrom in ids || it.text.isBlank() }.map { m ->
-        if (m.fromOwner) return@map RcRow(m.id, true, "你", if (m.to.isNotEmpty()) "发给 ${m.to}" else if (m.passed) "让它去办" else "跟接待说", m.at, "", m.text, m.replies.map { RcStep(d.bot, "回复", it.text, it.at, "done") })
+        if (m.fromOwner) return@map RcRow(m.id, true, "你", if (m.to.isNotEmpty()) "发给 ${m.to}" else if (m.passed) "让它去办" else if (m.group) "群里" else "跟接待说", m.at, "", m.text, m.replies.map { RcStep(d.bot, "回复", it.text, it.at, "done") }, quotes = m.quotes, canMove = m.id.startsWith("om_") && m.to.isEmpty() && !m.passed)
         val mine = d.asks.filter { it.from == m.id && it.state == "done" && it.answer.isNotEmpty() }
         val steps = m.replies.map { r -> RcStep(if (r.mine) "你" else d.bot, if (r.mine) "亲自回复" else if (r.pending) "先回了一句" else "", r.text, r.at, if (r.mine) "me" else if (r.pending) "pend" else "done") } +
             mine.flatMap(::asked) +
@@ -134,15 +141,16 @@ fun receptionRows(d: RcData): Pair<List<RcRow>, List<RcTodo>> {
             m.decided.map { RcStep("", (if (it.auto) "已经做了" else if (it.ok) "你同意了" else "你没同意") + "：" + it.level.ifEmpty { short(it.text) }, it.text, it.at, "note") }
         val status = when {
             m.approvals.any { !it.stale } -> "等你批"
-            d.asks.any { it.from == m.id && it.state in setOf("open", "sent") } -> "等你定"
+            d.asks.any { it.from == m.id && it.state in setOf("open", "sent") && !it.todo } -> "等你定"
+            d.asks.any { it.from == m.id && it.state == "open" && it.todo } -> "在办"
             m.state == "done" -> "处理完了"
             else -> "处理中"
         }
-        RcRow(m.id, false, nameOf(m), if (m.group) "群里" else "私聊", m.at, status, m.text, steps.sortedBy { it.at }, m.steps, m.count)
+        RcRow(m.id, false, nameOf(m), if (m.group) "群里" else "私聊", m.at, status, m.text, steps.sortedBy { it.at }, m.steps, m.count, m.quotes, m.id.startsWith("om_"))
     } + d.asks.filter { it.state == "done" && it.answer.isNotEmpty() && it.from !in ids }.map { RcRow(it.id, false, "", "", it.at, "", "", asked(it)) }
     val todo = d.feed.flatMap { m -> grouped(m.approvals).map { RcTodo("approve", it.id.ifEmpty { m.id }, if (m.fromOwner) "" else nameOf(m), "处理这条消息时有一步要你同意才能做" + (if (it.level.isNotEmpty()) "：${it.level}" else "") + if (it.stale) "（这条消息已经回完了，不批也不影响）" else "", it.text, emptyList(), it) } } +
         d.asks.filter { it.state != "done" }.map { a ->
-            RcTodo(when { a.state == "open" || a.state == "sent" && a.options.isEmpty() -> "ask"; else -> a.state }, a.id, a.who.ifEmpty { d.feed.find { it.id == a.from }?.let(::nameOf).orEmpty() }, a.text, a.why, a.options, reply = a.reply, mine = a.todo)
+            RcTodo(when { a.todo -> "job"; a.state == "open" || a.state == "sent" && a.options.isEmpty() -> "ask"; else -> a.state }, a.id, a.who.ifEmpty { d.feed.find { it.id == a.from }?.let(::nameOf).orEmpty() }, a.text, a.why, a.options, reply = a.reply)
         }
     return rows.sortedBy { it.at } to todo
 }
@@ -165,13 +173,16 @@ fun parseReception(o: JSONObject): RcData = RcData(
             m.optJSONArray("approvals").each { RcApproval(it.s("text"), it.s("level"), it.s("url"), it.optBoolean("stale"), it.s("id"), it.s("group"), it.optJSONObject("decide")) },
             m.optJSONArray("decided").each { RcDecided(it.optBoolean("ok"), it.s("text"), it.s("level"), it.optLong("at"), it.optBoolean("auto")) },
             c?.s("answer").orEmpty(), c?.s("from").orEmpty(), m.s("chat_id"), m.optBoolean("passed"), m.s("chat"), m.s("chat_name"),
-            m.optInt("count"), m.optJSONArray("steps").each { Triple(it.s("text"), it.optLong("at"), !it.isNull("done")) })
+            m.optInt("count"), m.optJSONArray("steps").each { Triple(it.s("text"), it.optLong("at"), !it.isNull("done")) },
+            m.s("chat_title"), m.optJSONArray("quotes").each { it.s("who") to it.s("text") })
     },
     o.optJSONArray("asks").each { a ->
         val e = a.optJSONArray("effects")
         val op = a.optJSONArray("options")
         RcAsk(a.s("id"), a.optLong("at"), a.s("text"), a.s("why"), (0 until (op?.length() ?: 0)).map { op!!.optString(it) to e?.optString(it).orEmpty() }, a.s("from"), a.s("who"), a.s("state"), a.s("answer"), a.optLong("done_at"), a.s("reply"), a.optBoolean("todo"))
-    }
+    },
+    o.optJSONObject("spec")?.let { ModelSpec("claude", it.s("model"), it.s("effort")) }, o.optBoolean("own"),
+    o.optJSONArray("targets").each { it.s("id") to it.s("name") }
 )
 
 @Composable
@@ -237,6 +248,7 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
 
     if (data != null) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(if (data.running) "接待中" else if (data.on) "正在接上…" else "没在接待" + if (data.err.isNotEmpty()) "：${data.err}" else "", fontSize = 12.5.sp, color = if (data.running) AdeGreen else AdeAmber)
+        data.spec?.let { Text(specShortLabel(it, s.overview.models), Modifier.padding(start = 8.dp).clip(RoundedCornerShape(8.dp)).clickable { s.openModelPicker(ModelPickerMode.Reception) }.background(AdeSubtle).padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 12.sp, color = AdeText, maxLines = 1) }
         Text(data.duty, Modifier.weight(1f).padding(horizontal = 10.dp), fontSize = 12.5.sp, color = AdeDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(if (data.on) "停止" else "开始接待", fontSize = 12.5.sp, color = AdeBlue, modifier = Modifier.clickable(enabled = !s.working) { s.receptionAct("reception_on", task.id, on = !data.on) }.padding(6.dp))
     }
@@ -257,10 +269,10 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
         LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (rows.isEmpty() && todo.isEmpty()) item("empty") { Text(if (data == null) "在加载…" else "还没有消息", color = AdeDim, fontSize = 14.sp) }
             items(todo.filter { it.approval?.id !in gone }.asReversed(), key = { "t" + it.kind + it.id + it.why.hashCode() }) { t ->
-                Column(Modifier.fillMaxWidth().border(1.dp, if (t.kind == "fyi") AdeBorder else AdeAmber.copy(alpha = 0.6f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    val tag = when (t.kind) { "approve" -> "要你批"; "fyi" -> "告诉你一声"; else -> if (t.mine) "要你去办" else "要你定" }
-                    Text(tag + if (t.who.isNotEmpty()) " · ${t.who}" else "", fontSize = 12.5.sp, color = if (t.kind == "fyi") AdeDim else AdeAmber)
-                    Text(t.title, fontSize = 15.5.sp, lineHeight = 23.sp, fontWeight = if (t.kind == "fyi") FontWeight.Normal else FontWeight.Medium, color = AdeText)
+                Column(Modifier.fillMaxWidth().border(1.dp, if (t.kind == "fyi" || t.kind == "job") AdeBorder else AdeAmber.copy(alpha = 0.6f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    val tag = when (t.kind) { "approve" -> "要你批"; "fyi" -> "告诉你一声"; "job" -> "在办"; else -> "要你定" }
+                    Text(tag + if (t.who.isNotEmpty()) " · ${t.who}" else "", fontSize = 12.5.sp, color = if (t.kind == "fyi") AdeDim else if (t.kind == "job") AdeBlue else AdeAmber)
+                    Text(t.title, fontSize = 15.5.sp, lineHeight = 23.sp, fontWeight = if (t.kind == "fyi" || t.kind == "job") FontWeight.Normal else FontWeight.Medium, color = AdeText)
                     if (t.why.isNotEmpty()) Folded(t.why, AdeDim, mono = t.kind == "approve")
                     if (t.reply.isNotEmpty() && t.kind == "ask") Folded("定完会一起回给对方：${t.reply}", AdeDim)
                     when (t.kind) {
@@ -273,20 +285,25 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
                             Pill(if (s.tap.on("rc-" + t.id + "/")) "正在提交…" else "不用管", enabled = !s.working) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
                             Text("已经转到消息里了，去那边选，选完这里会收起", fontSize = 12.5.sp, color = AdeDim)
                         }
+                        "job" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("主任务在办，办完把结果回给对方", fontSize = 12.5.sp, color = AdeDim, modifier = Modifier.weight(1f))
+                            JobIcon(R.drawable.ic_edit, "我来写结果") { target = Triple("ask", t.id, t.title.take(24)); picking = false }
+                            JobIcon(R.drawable.ic_close, "不用办了", !s.working, s.tap.on("rc-" + t.id + "/")) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
+                        }
                         "fyi" -> Pill(if (s.tap.on("rc-" + t.id + "/")) "正在提交…" else "知道了", enabled = !s.working) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
                         else -> {
                             t.options.forEachIndexed { i, (label, effect) ->
                                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).border(1.dp, AdeBorder, RoundedCornerShape(9.dp)).dimIfOther(s.tap, "rc-" + t.id, label).clickable(enabled = !s.working) { s.act("rc-" + t.id + "/" + label) { s.receptionAct("reception_answer", task.id, t.id, label) } }.padding(horizontal = 13.dp, vertical = 10.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = AdeText)
-                                        if (i == 0 && effect.isNotEmpty() && !t.mine) Text("推荐", fontSize = 11.5.sp, color = AdeBlue)
+                                        if (i == 0 && effect.isNotEmpty()) Text("推荐", fontSize = 11.5.sp, color = AdeBlue)
                                         TapSpinner(s.tap, "rc-" + t.id + "/" + label)
                                     }
                                     if (effect.isNotEmpty()) Text(effect, fontSize = 13.sp, lineHeight = 19.sp, color = AdeDim)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Pill(if (t.mine) "写结果" else "自己写") { target = Triple("ask", t.id, t.title.take(24)); picking = false }
+                                Pill("自己写") { target = Triple("ask", t.id, t.title.take(24)); picking = false }
                                 Pill(if (s.tap.on("rc-" + t.id + "/")) "正在提交…" else "不用管", enabled = !s.working) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
                             }
                         }
@@ -296,17 +313,24 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
             // 左边是提问的人，右边是回复
             items(rows.asReversed(), key = { it.id }) { r ->
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (r.own) StepView(RcStep(r.name, r.place, r.text, r.at, "me"))
+                    if (r.own) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                        StepView(RcStep(r.name, r.place, r.quotes.joinToString("") { "「${it.first}：${it.second}」\n" } + r.text, r.at, "me"))
+                        if (r.canMove) MoveIcon(s, task.id, r.id, data?.targets.orEmpty())
+                    }
                     else if (r.name.isNotEmpty()) Row(Modifier.fillMaxWidth(0.88f), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         Avatar(r.name, pic(r.name), 32.dp)
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(r.name, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = AdeText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 Text("${r.place} · ${formatTime(r.at)}", fontSize = 12.sp, color = AdeDim, maxLines = 1)
-                                if (r.status != "处理完了") Text(r.status, fontSize = 12.sp, maxLines = 1, color = if (r.status == "处理中") AdeBlue else AdeAmber)
+                                if (r.status != "处理完了") Text(r.status, fontSize = 12.sp, maxLines = 1, color = if (r.status == "处理中" || r.status == "在办") AdeBlue else AdeAmber)
                                 Text("回复", fontSize = 12.5.sp, color = AdeBlue, maxLines = 1, modifier = Modifier.clickable { target = Triple("reply", r.id, r.name); picking = false }.padding(4.dp))
+                                if (r.canMove) MoveIcon(s, task.id, r.id, data?.targets.orEmpty())
                             }
-                            Column(Modifier.clip(RoundedCornerShape(4.dp, 12.dp, 12.dp, 12.dp)).background(AdeCard).padding(12.dp)) { Folded(r.text) }
+                            Column(Modifier.clip(RoundedCornerShape(4.dp, 12.dp, 12.dp, 12.dp)).background(AdeCard).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                r.quotes.forEach { (who, text) -> Folded("$who：$text", AdeDim) }
+                                Folded(r.text)
+                            }
                         }
                     }
                     r.steps.forEach { StepView(it) }
@@ -373,6 +397,33 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
                 }
             }
         }
+    }
+}
+
+/** 分错了：转给另一个接待，这边就不再回了 */
+@Composable
+private fun MoveIcon(s: MobileState, sub: String, id: String, targets: List<Pair<String, String>>) {
+    if (targets.isEmpty()) return
+    var open by remember(id) { mutableStateOf(false) }
+    Box {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled = !s.working, onClickLabel = "转交给别的接待") { open = true }, contentAlignment = Alignment.Center) {
+            if (s.tap.on("rc-mv/$id")) androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = AdeBlue, strokeWidth = 2.dp)
+            else androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_forward), "转交给别的接待", Modifier.size(16.dp), tint = AdeDim)
+        }
+        androidx.compose.material3.DropdownMenu(open, { open = false }, containerColor = AdeCard) {
+            Text("转交给", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = AdeDim)
+            targets.forEach { (to, name) ->
+                androidx.compose.material3.DropdownMenuItem(text = { Text(name, color = AdeText, fontSize = 14.5.sp) }, onClick = { open = false; s.act("rc-mv/$id") { s.receptionAct("reception_move", sub, id, to) } })
+            }
+        }
+    }
+}
+
+@Composable
+private fun JobIcon(icon: Int, name: String, enabled: Boolean = true, busy: Boolean = false, onClick: () -> Unit) {
+    Box(Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled, onClickLabel = name, onClick = onClick), contentAlignment = Alignment.Center) {
+        if (busy) androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = AdeBlue, strokeWidth = 2.dp)
+        else androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(icon), name, Modifier.size(17.dp), tint = AdeDim)
     }
 }
 
