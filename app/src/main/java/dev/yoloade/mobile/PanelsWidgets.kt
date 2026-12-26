@@ -261,9 +261,10 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
     }
 
     val reception = s.reception?.takeIf { it.first == task.id }?.second
-    var selectedCli by remember(mode, task.id) { mutableStateOf(initialSpec.cli) }
+    // 电脑那边改了：开着的这张也跟着变
+    var selectedCli by remember(mode, task.id, initialSpec) { mutableStateOf(initialSpec.cli) }
     val cliModelInfo = models.find { it.cli == selectedCli }
-    var selectedVariant by remember(selectedCli, mode, task.id) {
+    var selectedVariant by remember(selectedCli, mode, task.id, initialSpec) {
         mutableStateOf(
             if (selectedCli == initialSpec.cli && initialSpec.model.isNotBlank()) initialSpec.model
             else cliModelInfo?.defaultVariant.orEmpty()
@@ -271,12 +272,12 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
     }
     val variantObj = cliModelInfo?.variants?.find { it.id == selectedVariant || it.id.contains("-$selectedVariant-") }
         ?: cliModelInfo?.variants?.firstOrNull()
-    val efforts = variantObj?.efforts?.ifEmpty { listOf("low", "medium", "high") }
-        ?: listOf("low", "medium", "high")
-    var selectedEffort by remember(selectedCli, selectedVariant, mode, task.id) {
+    // 各型号档数不一样，电脑报几档就几档；不分档的不显示。电脑没给型号时才用这三档
+    val efforts = variantObj?.efforts ?: listOf("low", "medium", "high")
+    var selectedEffort by remember(selectedCli, selectedVariant, mode, task.id, initialSpec) {
         mutableStateOf(
-            if (selectedCli == initialSpec.cli && initialSpec.effort.isNotBlank()) initialSpec.effort
-            else cliModelInfo?.defaultEffort?.ifBlank { efforts.lastOrNull().orEmpty() }.orEmpty()
+            listOf(if (selectedCli == initialSpec.cli) initialSpec.effort else "", cliModelInfo?.defaultEffort.orEmpty(), "high")
+                .firstOrNull { it in efforts } ?: efforts.lastOrNull().orEmpty()
         )
     }
 
@@ -346,7 +347,7 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
     }
 
     if (efforts.isNotEmpty()) {
-        Text("思考档位", color = AdeDim, fontSize = 12.5.sp)
+        Text("思考档位" + if (selectedEffort.isNotEmpty()) " · $selectedEffort" else "", color = AdeDim, fontSize = 12.5.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             efforts.forEach { eff ->
                 FilterChip(
@@ -355,6 +356,18 @@ internal fun ModelPickerPanel(s: MobileState, task: Task, close: () -> Unit) {
                     label = { Text(effortLabel(eff)) }
                 )
             }
+        }
+    }
+
+    // Claude 的 Ultracode：跟档位分开，拨了就生效，不用点确定
+    val ultra = s.detail?.ultra
+    if (mode == ModelPickerMode.Task && ultra != null && selectedCli == "claude" && "xhigh" in efforts) {
+        Row(Modifier.fillMaxWidth().clickable(enabled = s.online) { s.setUltra(task.id, !ultra) }, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Ultracode", color = AdeText, fontSize = 14.sp)
+                Text("每件事都可以拆成多个 agent 一起做，做得更细，也更费额度", color = AdeDim, fontSize = 12.sp)
+            }
+            androidx.compose.material3.Switch(checked = ultra, enabled = s.online, onCheckedChange = { s.setUltra(task.id, it) })
         }
     }
 

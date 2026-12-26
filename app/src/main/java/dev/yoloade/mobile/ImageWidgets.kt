@@ -36,8 +36,9 @@ typealias ImageLoader = suspend (String, Int) -> ImageBitmap?
  * 点一下看大图。
  */
 @Composable
-internal fun ChatImage(path: String, label: String, mine: Boolean, load: ImageLoader?, onOpen: (String) -> Unit) {
+internal fun ChatImage(path: String, label: String, mine: Boolean, load: ImageLoader?, /** 回复里提到的：取到了才显示 */ only: Boolean = false, onOpen: (String) -> Unit) {
     val img by produceState<ImageBitmap?>(null, path, load) { value = load?.invoke(path, 480) }
+    if (only && img == null) return
     val shape = RoundedCornerShape(10.dp)
     Surface(
         color = if (mine) AdeWash else AdeCard,
@@ -129,5 +130,10 @@ internal fun HtmlView(html: String, modifier: Modifier = Modifier) {
 internal object LocalFiles {
     @Volatile var open: ((String) -> Unit)? = null
     private val PATH_RE = Regex("^(~|/Users|/private|/tmp|/opt|/var)/\\S+\\.(html?|md|markdown|txt|log|json|jsonl|csv|tsv|ya?ml|toml|xml|rs|kt|js|ts|py|sh|sql|diff)$", RegexOption.IGNORE_CASE)
-    fun isLocal(s: String) = PATH_RE.matches(s.trim().removePrefix("file://"))
+    /** 图、视频、文档：相对路径也行（电脑从任务目录算起） */
+    fun isLocal(s: String): Boolean {
+        val p = cleanPath(s)
+        if (PATH_RE.matches(p)) return true
+        return !p.contains("://") && !p.contains('\n') && (isImagePath(p) || isVideoPath(p) || isDocPath(p)) && (p.startsWith("/") || p.startsWith("~/") || p.contains('/'))
+    }
 }

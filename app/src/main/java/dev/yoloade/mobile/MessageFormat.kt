@@ -14,10 +14,37 @@ private val SKILL_DIR_RE = Regex("^Base directory for this skill:\\s*(\\S+)")
 // 你发的话里带的附件：ADE 发出去时写成「[图1：/路径]」。气泡里只留「[图1]」，图在气泡下面摆缩略图
 private val ATT_RE = Regex("\\[(图|视频|文件|Image|Video|File)\\s*(\\d+)[：:]\\s*([^\\]\\n]+?)\\]")
 private val IMG_EXT_RE = Regex("\\.(png|jpe?g|gif|webp|heic)$", RegexOption.IGNORE_CASE)
+private val VID_EXT_RE = Regex("\\.(mp4|mov|m4v|webm|3gp|mkv)$", RegexOption.IGNORE_CASE)
+private val DOC_EXT_RE = Regex("\\.(pdf|docx?|xlsx?|pptx?|zip|mp3|m4a|wav|aac|ogg)$", RegexOption.IGNORE_CASE)
+fun isImagePath(p: String) = IMG_EXT_RE.containsMatchIn(p)
+fun isVideoPath(p: String) = VID_EXT_RE.containsMatchIn(p)
+/** 手机自己不显示、取过来交给别的应用打开的 */
+fun isDocPath(p: String) = DOC_EXT_RE.containsMatchIn(p)
+
+/** 链接里写的路径 → 干净的路径：去掉 file://（%E6… 还原成中文）、末尾的 ?t=1 #L3 */
+fun cleanPath(raw: String): String {
+    var p = raw.trim()
+    if (p.startsWith("file://", true)) {
+        p = p.drop(7).removePrefix("localhost")
+        p = runCatching { java.net.URLDecoder.decode(p.replace("+", "%2B"), "UTF-8") }.getOrDefault(p)
+    }
+    return p.removeSurrounding("<", ">").replace(Regex("[?#].*$"), "")
+}
+
+private val CODE_BLOCK_RE = Regex("(?ms)^\\s*```.*?(^\\s*```|\\z)")
+private val MENTION_FILE_RE = Regex("]\\(<([^>\\n]+)>\\)|]\\(([^)\\s]+)\\)|`((?:/|~/)[^`\\n]+)`|(?<![\\w/.~:-])((?:/|~/)[^\\s<>\"`）)，。、；]+)")
+
+/** 回复里提到的图和视频（对齐电脑：摆在这段话下面，最多 6 个）；代码块里的不算 */
+fun mentionedMedia(text: String): List<String> =
+    MENTION_FILE_RE.findAll(CODE_BLOCK_RE.replace(text, "")).map { m -> cleanPath(m.groupValues.drop(1).first { it.isNotEmpty() }) }
+        .filter { !it.startsWith("http", true) && (isImagePath(it) || isVideoPath(it)) }.distinct().take(6).toList()
 
 /** 这句话里带的图片路径（按出现顺序） */
 fun attachedImages(text: String): List<String> =
     ATT_RE.findAll(text).map { it.groupValues[3].trim() }.filter { IMG_EXT_RE.containsMatchIn(it) }.toList()
+
+/** 这句话里带的视频 */
+fun attachedVideos(text: String): List<String> = ATT_RE.findAll(text).map { it.groupValues[3].trim() }.filter(::isVideoPath).toList()
 
 /** 「[图1：/路径]」→「[图1]」 */
 fun hideAttachmentPaths(text: String): String = ATT_RE.replace(text) { "[${it.groupValues[1]}${it.groupValues[2]}]" }

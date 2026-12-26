@@ -105,6 +105,9 @@ data class AskingPrompt(
 
 data class TermMenuOption(val key: String, val rawLabel: String, val shownLabel: String)
 
+/** 要输密码、验证码的命令。state：ask 还没跑 / running 在跑 / again 又来问了 */
+data class SecretAsk(val id: String, val from: String, val why: String, val cmd: String, val state: String, val prompt: String, val hidden: Boolean)
+
 data class TermMenuPrompt(
     val targetId: String,
     val fromRole: String,
@@ -182,11 +185,14 @@ data class Detail(
     val context: ContextUsage? = null,
     val activity: ActivityInfo? = null,
     val perm: String = "",
+    /** Claude 的 Ultracode 开着没；别家、电脑版本旧时是空 */
+    val ultra: Boolean? = null,
     /** 转翻译：我说的转英文 / 它说的转中文；电脑版本旧、不支持时是空 */
     val translate: Pair<Boolean, Boolean>? = null,
     val more: Boolean = false,
     val asking: AskingPrompt? = null,
     val termMenu: TermMenuPrompt? = null,
+    val secrets: List<SecretAsk> = emptyList(),
     val slash: List<SlashCommand> = emptyList(),
     val live: LiveProgress? = null,
     val kidSpec: ModelSpec? = null,
@@ -374,7 +380,7 @@ class Bridge(private val context: Context) {
     suspend fun savedDetail(id: String): Detail? = withContext(Dispatchers.IO) {
         runCatching {
             saved.task(id)?.let { t ->
-                detail(t.detail).copy(messages = t.messages.map(::lineOf), menu = false, asking = null, termMenu = null, live = null, activity = null, stuck = null, suggest = "", terminalScreen = "")
+                detail(t.detail).copy(messages = t.messages.map(::lineOf), menu = false, asking = null, termMenu = null, secrets = emptyList(), live = null, activity = null, stuck = null, suggest = "", terminalScreen = "")
             }
         }.getOrNull()
     }
@@ -800,10 +806,12 @@ class Bridge(private val context: Context) {
             context = ctx,
             activity = act,
             perm = data.string("perm"),
+            ultra = if (data.isNull("ultra")) null else data.optBoolean("ultra"),
             translate = data.optJSONObject("translate")?.let { it.optBoolean("in") to it.optBoolean("out") },
             more = data.optBoolean("more", false),
             asking = asking,
             termMenu = termMenu,
+            secrets = data.optJSONArray("secrets")?.items { SecretAsk(it.string("id"), it.string("from"), it.string("why"), it.string("cmd"), it.string("state"), it.string("prompt"), it.optBoolean("hidden", true)) }.orEmpty(),
             slash = slash,
             live = live,
             kidSpec = parseSpec(data.optJSONObject("kidSpec")),
@@ -841,16 +849,20 @@ class Bridge(private val context: Context) {
 
     /** 向电脑要一张图（电脑缩好的 JPEG）。size 480 是缩略图，1600 是点开看的大图 */
     suspend fun image(device: String, id: String, path: String, size: Int): ByteArray = withContext(Dispatchers.IO) {
-        var bytes: ByteArray? = null
+        android.util.Base64.decode(imageOf(device, id, path, size).optString("data"), android.util.Base64.DEFAULT)
+    }
+
+    /** 同上，要整个回复：视频没有封面时 data 是空的，但说明文件在 */
+    suspend fun imageOf(device: String, id: String, path: String, size: Int): JSONObject = withContext(Dispatchers.IO) {
+        var got: JSONObject? = null
         Socket().use { raw ->
             route(raw, device) { _, socket ->
                 if (socket == null) throw Rejected("电脑已离线，请稍后再试")
                 socket.send(JSONObject().put("action", "image").put("id", id).put("path", path).put("size", size))
-                val data = parse(socket.getInputStream().bufferedReader().readLine()).getString("data")
-                bytes = android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+                got = parse(socket.getInputStream().bufferedReader().readLine())
             }
         }
-        bytes ?: throw IOException("连接中断")
+        got ?: throw IOException("连接中断")
     }
 
     /** 刚扫的码：连上码里那台电脑，把一次性密钥交回去，它就认下这部手机。只交给证书跟二维码里一样的那台 */

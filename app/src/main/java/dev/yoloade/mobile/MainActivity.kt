@@ -646,6 +646,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     LaunchedEffect(echoed) { if (echoed) s.outbox = null }
     val messages = if (out != null && !echoed) real + Line("user", out.second, System.currentTimeMillis()) else real
     val displayMessages = remember(messages) { groupMessages(messages) }
+    val shownPics = remember(displayMessages) { displayMessages.filter { it.role == "image" || it.role == "user-image" }.flatMap { it.parts }.toSet() }
     val todoCard = remember(task.id, task.status, task.parent, messages, s.hiddenTodos.toList(), s.sendingTask) {
         extractTodoCard(task, messages, s.hiddenTodos, s.sendingTask == task.id)
             ?: TodoDrafts.stay(task, messages, s.hiddenTodos, s.sendingTask == task.id)
@@ -697,6 +698,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
             }
             val reversed = displayMessages.asReversed()
             val imageLoader: ImageLoader = { path, size -> s.loadImage(path, size) }
+            val posterLoader: PosterLoader = { path -> s.loadPoster(path) }
             LocalFiles.open = { path -> s.openFile(path) }
             RunCmd.run = { cmd -> s.runAsk = task.id to cmd }
             itemsIndexed(reversed, key = { _, m -> m.id }) { _, msg ->
@@ -710,7 +712,9 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                     onOpenShortId = { shortId ->
                         s.overview.tasks.find { it.id.startsWith(shortId) }?.let { s.openTask(it.id) }
                     },
-                    loadImage = imageLoader
+                    loadImage = imageLoader,
+                    loadPoster = posterLoader,
+                    shown = shownPics
                 )
                 RanSteps(msg.ran, s::openDiff) { step, out -> s.copyStep(step, out, copyText) }
                 }
@@ -752,6 +756,11 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     }
 
     // 点了命令后面的「!」：问一句再跑，免得手滑
+    s.picture?.let { p -> ImageViewer(p, { path, size -> s.loadImage(path, size) }) { s.picture = null } }
+    s.video?.let { (tid, p) ->
+        val dir = java.io.File(LocalContext.current.cacheDir, "media")
+        VideoViewer(p, dir, { s.mediaPart(tid, p, it) }, s::openOutside) { s.video = null }
+    }
     s.runAsk?.let { (tid, cmd) ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { s.runAsk = null },
@@ -773,6 +782,16 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
         answered = s.sendingTask == task.id || displayMessages.lastOrNull()?.role == "user",
         justPicked = s.justPicked()
     )
+
+    // 要输密码的命令
+    detail?.secrets.orEmpty().forEach { j ->
+        key(j.id) {
+            val group = Tap.CARD + "secret" + j.id
+            SecretCard(j, s.working || !s.online, s.tap, group, group in s.foldedCards, { s.foldCard(group) }) { text ->
+                s.act(group + if (text == null) "/no" else "/go") { s.answerSecret(task.id, j.id, text) }
+            }
+        }
+    }
 
     // 提问卡 / 终端确认菜单卡（对齐 Mac menucard）
     when {

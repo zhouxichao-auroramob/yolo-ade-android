@@ -349,6 +349,48 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         return img
     }
 
+    /** 视频的封面；要不到（文件不在、电脑版本旧）返回 null */
+    private val posters = java.util.concurrent.ConcurrentHashMap<String, Poster>()
+    suspend fun loadPoster(path: String): Poster? {
+        val id = taskId
+        if (device.isEmpty() || id.isEmpty()) return null
+        posters["$id:$path"]?.let { return it }
+        val r = runCatching { bridge.imageOf(device, id, path, 480) }.getOrNull() ?: return null
+        val b = android.util.Base64.decode(r.optString("data"), android.util.Base64.DEFAULT)
+        return Poster(if (b.isEmpty()) null else android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()).also { if (posters.size > 40) posters.clear(); posters["$id:$path"] = it }
+    }
+
+    // 点开的图 / 视频（任务、路径）
+    var picture by mutableStateOf<String?>(null)
+    var video by mutableStateOf<Pair<String, String>?>(null)
+    suspend fun mediaPart(id: String, path: String, offset: Long): org.json.JSONObject = try {
+        bridge.ask(device, org.json.JSONObject().put("action", "media_part").put("id", id).put("path", path).put("offset", offset), 60_000)
+    } catch (e: Rejected) {
+        throw if (e.message == "不支持的操作") Rejected("电脑上的 ADE 要先更新，才能传视频和文档") else e
+    }
+    /** 交给手机上别的应用打开 */
+    fun openOutside(f: java.io.File) {
+        val c = getApplication<android.app.Application>()
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+        val uri = androidx.core.content.FileProvider.getUriForFile(c, c.packageName + ".files", f)
+        runCatching {
+            c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }.onFailure { notice = "手机上没有能打开它的应用" }
+    }
+    private fun openDoc(id: String, path: String) {
+        val name = path.substringAfterLast('/')
+        notice = "正在从电脑取 $name…"
+        viewModelScope.launch {
+            val f = RemoteFile(java.io.File(getApplication<android.app.Application>().cacheDir, "media")) { mediaPart(id, path, it) }
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { f.open(); f.fetchAll { notice = "正在取 $name ${(it * 100).toInt()}%" } }
+                notice = ""
+                openOutside(f.file)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { notice = e.message ?: "没取到" } finally { f.close() }
+        }
+    }
+
     /** 连不上从什么时候开始的（0 = 连着）：网络抖一下不算断，悄悄重连；连续 12 秒都不行才说「电脑断开」 */
     private var downSince = 0L
     private fun shaky(): Boolean {
@@ -737,8 +779,11 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     // 回复里提到的文件（HTML 汇报、.md、日志）：向电脑要内容，在手机上看
     var fileView by mutableStateOf<FileContent?>(null)
     fun openFile(path: String) {
-        if (!online) return
+        if (!online) { notice = "连上电脑才打得开"; return }
         val id = taskId
+        if (isImagePath(path)) { picture = path; return }
+        if (isVideoPath(path)) { video = id to path; return }
+        if (isDocPath(path)) return openDoc(id, path)
         fileView = FileContent(path.substringAfterLast('/'), "", "", loading = true)
         panel = Panel.FileView
         viewModelScope.launch {
@@ -944,6 +989,17 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Claude 的 Ultracode：拨了马上变，没存上再拨回去 */
+    fun setUltra(id: String, on: Boolean) {
+        if (!online || detail?.ultra == null) return
+        if (taskId == id) detail = detail?.copy(ultra = on)
+        viewModelScope.launch {
+            try { notice = bridge.ask(device, writeBody("ultra", id).put("on", on), 20_000).optString("note") }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { if (taskId == id) detail = detail?.copy(ultra = !on); notice = e.message ?: "没改成" }
+        }
+    }
+
     fun setPerm(id: String, perm: String) {
         if (working || !online) return
         val key = Triple("perm", id, perm)
@@ -978,6 +1034,17 @@ class MobileState(app: Application) : AndroidViewModel(app) {
             bridge.writeJson(device, body)
             if (keyAtStart != streamKey) return@launchAction
             notice = text(R.string.sent)
+        }
+    }
+
+    /** 密码直接交给电脑上那条命令：手机上不留、不进草稿和对话。text 为空就是不输了、停掉 */
+    fun answerSecret(id: String, job: String, text: String?) {
+        if (working || !online) return
+        launchAction {
+            val body = JSONObject().put("action", if (text == null) "secret_cancel" else "secret_answer").put("id", id)
+                .put("requestId", UUID.randomUUID().toString()).put("job", job)
+            if (text != null) body.put("text", text)
+            bridge.writeJson(device, body)
         }
     }
 

@@ -300,6 +300,45 @@ private fun CardFrame(title: String, brief: String, color: Color, folded: Boolea
     }
 }
 
+/** 要输密码的命令：看清楚命令，输了电脑上才开始跑。输的字不存（切走就没了） */
+@Composable
+internal fun SecretCard(j: SecretAsk, off: Boolean, tap: Tap, group: String, folded: Boolean, onFold: () -> Unit, onAnswer: (String?) -> Unit) {
+    val run = j.state == "running"
+    val title = (if (j.from.isNotBlank()) "「${j.from}」" else "") + when (j.state) { "again" -> "还要你输一下"; "running" -> "命令正在跑"; else -> "要你输一下密码" }
+    var text by remember(j.state, j.prompt) { mutableStateOf("") }
+    val go = { if (text.isNotEmpty() && !off) { onAnswer(text); text = "" } }
+    CardFrame(title, j.why, AdeAmber, folded, onFold) {
+        Text(j.why, color = AdeText, fontSize = 13.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
+        Text(
+            j.cmd, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp, color = AdeDim,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp).clip(RoundedCornerShape(8.dp)).background(AdeCodeBg).verticalScroll(rememberScrollState()).padding(8.dp)
+        )
+        if (j.prompt.isNotBlank()) Text(j.prompt, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = AdeDim)
+        if (!run) {
+            androidx.compose.material3.OutlinedTextField(
+                value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text(if (j.hidden) "在这里输密码" else "在这里回答", fontSize = 14.sp) },
+                visualTransformation = if (j.hidden) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    keyboardType = if (j.hidden) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Send
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { go() })
+            )
+            Text("只交给这条命令：不保存，不进对话，它也看不到", color = AdeDim, fontSize = 12.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { onAnswer(null) }, enabled = !off && !tap.busy(group), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                TapLabel(tap, "$group/no") { Text(if (j.state == "ask") "不输了" else "停掉", fontSize = 13.sp) }
+            }
+            if (!run) Button(onClick = { go() }, enabled = !off && text.isNotEmpty() && !tap.busy(group), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                TapLabel(tap, "$group/go") { Text(if (j.state == "ask") "开始跑" else "交给它", fontSize = 13.sp) }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun TermMenuCard(
     menu: TermMenuPrompt,

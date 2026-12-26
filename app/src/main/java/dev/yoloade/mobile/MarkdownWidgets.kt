@@ -55,11 +55,13 @@ internal val AdeWarnBg get() = Looks.now.run { androidx.compose.ui.graphics.lerp
 internal val AdeShape = RoundedCornerShape(16.dp)
 
 private val INLINE_TOKEN_RE = Regex(
-    "`([^`]+)`|\\*\\*([^*]+)\\*\\*|\\*([^*\n]+)\\*|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|\\[([^\\]]+)]\\(<([^>]+)>\\)|\\[([^\\]]+)]\\(([^)\\s]+)\\)|(https?://[^\\s<>\"）)，。、]+)"
+    "`([^`]+)`|\\*\\*([^*]+)\\*\\*|\\*([^*\n]+)\\*|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|\\[([^\\]]+)]\\(<([^>]+)>\\)|\\[([^\\]]+)]\\(([^)\\s]+)\\)|(https?://[^\\s<>\"）)，。、]+)" +
+        // 直接写在句子里的电脑路径：/…/报告.html、~/…/录屏.mp4
+        "|(?<![\\w/.~:-])((?:/|~/)[^\\s<>\"`）)，。、；]+\\.[A-Za-z0-9]{2,8})(?![\\w/])"
 )
 
 private fun AnnotatedString.Builder.fileLink(label: String, target: String) {
-    val path = target.removePrefix("file://").substringBefore('#')
+    val path = cleanPath(target)
     val style = SpanStyle(fontFamily = FontFamily.Monospace, color = AdeBlue, background = AdeInline)
     if (LocalFiles.isLocal(path)) {
         pushLink(LinkAnnotation.Clickable("file", TextLinkStyles(style.copy(textDecoration = TextDecoration.Underline))) { LocalFiles.open?.invoke(path) })
@@ -125,7 +127,7 @@ internal fun buildInlineMarkdown(text: String): AnnotatedString = buildAnnotated
         when {
             // 代码样式里写的是电脑上的文件路径（汇报、日志）：点了在手机上打开
             m.groupValues[1].isNotEmpty() && LocalFiles.isLocal(m.groupValues[1]) -> {
-                val path = m.groupValues[1].trim()
+                val path = cleanPath(m.groupValues[1])
                 pushLink(LinkAnnotation.Clickable("file", TextLinkStyles(SpanStyle(fontFamily = FontFamily.Monospace, color = AdeBlue, background = AdeInline, textDecoration = TextDecoration.Underline))) { LocalFiles.open?.invoke(path) })
                 append(" $path ")
                 pop()
@@ -174,6 +176,7 @@ internal fun buildInlineMarkdown(text: String): AnnotatedString = buildAnnotated
             // [文字](<路径>)、[文字](路径)：指向电脑上的文件，点了在手机上打开（看不了的类型只显示）
             m.groupValues[6].isNotEmpty() && m.groupValues[7].isNotEmpty() -> fileLink(m.groupValues[6], m.groupValues[7])
             m.groupValues[8].isNotEmpty() && m.groupValues[9].isNotEmpty() -> fileLink(m.groupValues[8], m.groupValues[9])
+            m.groupValues[11].isNotEmpty() -> if (LocalFiles.isLocal(m.value)) fileLink(m.value, m.value) else append(m.value)
             m.groupValues[10].isNotEmpty() -> {
                 val url = m.groupValues[10]
                 pushLink(
@@ -386,7 +389,10 @@ internal fun MessageBubble(
     foldTodo: Boolean,
     onCopy: (String) -> Unit,
     onOpenShortId: (String) -> Unit,
-    loadImage: ImageLoader? = null
+    loadImage: ImageLoader? = null,
+    loadPoster: PosterLoader? = null,
+    /** 这段对话里单独摆出来过的图，回复里再提到就不重复摆 */
+    shown: Set<String> = emptySet()
 ) {
     // 点开看的那张图
     var viewing by remember { mutableStateOf<String?>(null) }
@@ -565,6 +571,11 @@ internal fun MessageBubble(
                     }
                 }
                 shots.forEach { path -> ChatImage(path, "图片：${path.substringAfterLast('/')}", true, loadImage) { viewing = it } }
+                if (mine) attachedVideos(msg.text).forEach { path -> ChatVideo(path, true, false, loadPoster) { LocalFiles.open?.invoke(it) } }
+                else if (msg.role == "assistant") remember(displayText, shown) { mentionedMedia(displayText).filter { it !in shown } }.forEach { path ->
+                    if (isVideoPath(path)) ChatVideo(path, false, true, loadPoster) { LocalFiles.open?.invoke(it) }
+                    else ChatImage(path, path.substringAfterLast('/'), false, loadImage, only = true) { viewing = it }
+                }
             }
         }
     }

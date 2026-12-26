@@ -439,7 +439,7 @@ internal fun ConversationComposer(
                 }
             }
             "settings" -> Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
-                SettingRow("模型", taskSpecLabel(task, s.overview.models)) { tray = null; s.openModelPicker(ModelPickerMode.Task) }
+                SettingRow("模型", taskSpecLabel(task, s.overview.models) + if (detail?.ultra == true) " · Ultracode" else "") { tray = null; s.openModelPicker(ModelPickerMode.Task) }
                 if (task.cli in setOf("claude", "codex", "agy", "")) {
                     SettingRow("权限", permLabel(perm, task.cli), valueColor = if (permWarn) AdeAmber else null) { tray = null; s.panel = Panel.Perm }
                 }
