@@ -38,6 +38,10 @@ internal object VoiceText {
     }
 }
 
+/** 听着像没说完：先别转圈，等判断 */
+private val openEnd = Regex("(然后|还有|另外|而且|如果|因为|但是|不过|所以|或者|以及|比如|比如说|就是|就是说|的话|之后|那个|这个|[嗯呃和跟把给在与及])$")
+internal fun voiceOpen(s: String) = openEnd.containsMatchIn(VoiceText.key(s))
+
 /** 发之前的圈转多久 */
 internal fun voiceRingMs(send: String): Long = when (send) { "countdown" -> 2500L; "slow" -> 3000L; else -> 5000L }
 
@@ -88,6 +92,7 @@ internal class VoiceBrain(
     private var decided: Pair<Int, String>? = null
     private var pause: Job? = null
     private var armed: Job? = null
+    private var ringEnd = 0L
 
     private fun shown(): String {
         val c = clean ?: return said
@@ -145,8 +150,12 @@ internal class VoiceBrain(
         val d = decided
         when {
             d != null && d.first == rev -> settle(d.second)
-            busy && readRev == rev -> s.voiceHint = "在看你说完没有…"
-            else -> { s.voiceHint = "在看你说完没有…"; read("release") }
+            else -> {
+                s.voiceHint = "在看你说完没有…"
+                if (!(busy && readRev == rev)) read("release")
+                // 松手就是说完了：圈先转起来，判断在圈里同时做；没答回来就等它，不会没判断就发
+                if (!voiceOpen(said) && VoiceText.key(said).length >= 5) arm(voiceRingMs("countdown"))
+            }
         }
     }
 
@@ -259,7 +268,7 @@ internal class VoiceBrain(
         clean(res, basis)
         val fresh = rev == snapRev
         val a = res.optJSONObject("act")
-        if (a != null) { if (fresh && inNew(basis, from, a.optString("src"))) { consumed = basis.length; act(a) }; if (fresh) { decided = rev to "hold"; if (released) end() }; return }
+        if (a != null) { if (fresh && inNew(basis, from, a.optString("src"))) { consumed = basis.length; act(a) }; if (fresh) { disarm(); decided = rev to "hold"; if (released) end() }; return }
         if (!fresh) return
         val send = res.optString("send")
         val v = if (send == "now" && !inNew(basis, from, res.optString("sendSrc"))) "slow" else send
@@ -272,12 +281,14 @@ internal class VoiceBrain(
     private fun settle(send: String) {
         s.voiceHint = ""
         when (send) {
-            "now" -> sendNow()
+            "now" -> { disarm(); sendNow() }
             "countdown", "slow", "wait" -> {
-                // 圈每次都转满：判断花的时间不从里面扣，不然只闪一下就发了，来不及拦
-                arm(voiceRingMs(send)); if (armed == null) end()
+                // 圈已经在转：说完了的接着转，字刚改过也至少留 0.7 秒看清；拿不准的、像没说完的重新转一圈长的
+                val left = ringEnd - System.currentTimeMillis()
+                if (armed != null && send == "countdown") { if (left < 700) arm(700) } else arm(voiceRingMs(send))
+                if (armed == null) end()
             }
-            else -> { if (s.whoPick == null) s.notice = "先不发，字留着"; end() }
+            else -> { disarm(); if (s.whoPick == null) s.notice = "先不发，字留着"; end() }
         }
     }
 
@@ -301,10 +312,16 @@ internal class VoiceBrain(
         if (s.drafts[tid].orEmpty().isBlank()) return
         val snap = rev
         // 输入框上面出一圈倒计时，转到 0 就发；点它、接着说、改输入框都不发
+        ringEnd = System.currentTimeMillis() + ms
         s.autoSendMs = ms; s.autoSend = tid to System.currentTimeMillis()
         s.autoSendCancel = { disarm(); end() }
         armed = scope.launch {
             delay(ms)
+            // 圈转完了还没判断：先不发，等它答（答了会走 settle）
+            if (decided?.first != rev) { s.voiceHint = "在看你说完没有…"; if (s.autoSend?.first == tid) s.autoSend = null
+                delay(3500)   // 还是没答：照原话发，不干等
+                if (!ended && decided?.first != rev) { decided = rev to "countdown"; log("等太久，照原话发"); settle("countdown") }
+                return@launch }
             armed = null
             if (s.autoSend?.first == tid) s.autoSend = null
             val cur = s.drafts[tid].orEmpty()

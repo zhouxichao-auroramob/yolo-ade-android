@@ -19,6 +19,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** 后台提醒叫了还没起来的那一小会儿：这时候不能直接停，记下来等它起来再停 */
+internal class Launch {
+    private var waiting = false
+    private var unwanted = false
+    /** 叫它起来 */
+    @Synchronized fun asked() { waiting = true; unwanted = false }
+    /** 不要了。true = 还没起来，等它起来自己停 */
+    @Synchronized fun drop(): Boolean { if (waiting) unwanted = true; return waiting }
+    /** 起来了。true = 这会儿已经不要它了 */
+    @Synchronized fun arrived(): Boolean = (waiting && unwanted).also { waiting = false; unwanted = false }
+}
+
 /**
  * App 不在前台时，跟电脑保持一条连接，有事就发通知（国内没有 Google 推送，只能自己连着）：
  * - 主任务新冒出「要你处理」（在等你确认、在问你、要你定、出问题）
@@ -42,6 +54,8 @@ class NotifyService : Service() {
             .build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         else startForeground(1, ongoing)
+        // 刚离开就又回来了：系统要求先亮出常驻通知才能停
+        if (launch.arrived()) { stopSelf(); return START_NOT_STICKY }
         val device = intent?.getStringExtra("device").orEmpty()
         if (job?.isActive != true) job = scope.launch { watch(device) }
         return START_STICKY
@@ -99,6 +113,7 @@ class NotifyService : Service() {
         private const val QUIET = "ade-link"
         private const val ALERT = "ade-alert"
         private const val PREF = "notify"
+        private val launch = Launch()
 
         fun channels(ctx: Context) {
             val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -120,10 +135,13 @@ class NotifyService : Service() {
 
         fun start(ctx: Context, device: String) {
             if (!enabled(ctx)) return
+            launch.asked()
             runCatching { ctx.startForegroundService(Intent(ctx, NotifyService::class.java).putExtra("device", device)) }
+                .onFailure { launch.arrived() }
         }
 
         fun stop(ctx: Context) {
+            if (launch.drop()) return // 还没起来：等它亮出通知再自己停，现在停系统会让 App 崩掉
             runCatching { ctx.stopService(Intent(ctx, NotifyService::class.java)) }
         }
     }

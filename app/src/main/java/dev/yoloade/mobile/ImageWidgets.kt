@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,13 +16,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,24 +77,65 @@ internal fun ChatImage(path: String, label: String, mine: Boolean, load: ImageLo
     }
 }
 
-/** 点开的大图：铺满屏幕，点一下关掉 */
+/** 放大了多少、挪到哪。坐标都从屏幕中心算起 */
+internal data class Zoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f) {
+    /** 两指张合 [by] 倍（以 cx,cy 为中心）再拖 dx,dy；图 iw×ih 摆在 w×h 的屏幕里，拖不出边 */
+    fun move(by: Float, cx: Float, cy: Float, dx: Float, dy: Float, iw: Float, ih: Float, w: Float, h: Float): Zoom {
+        val s = (scale * by).coerceIn(1f, MAX)
+        val k = s / scale
+        val mx = ((iw * s - w) / 2).coerceAtLeast(0f); val my = ((ih * s - h) / 2).coerceAtLeast(0f)
+        return Zoom(s, (cx - (cx - x) * k + dx).coerceIn(-mx, mx) + 0f, (cy - (cy - y) * k + dy).coerceIn(-my, my) + 0f)
+    }
+
+    companion object {
+        const val MAX = 10f
+        /** 图整张放进屏幕时的宽高 */
+        fun fit(iw: Int, ih: Int, w: Float, h: Float): Pair<Float, Float> = minOf(w / iw, h / ih).let { iw * it to ih * it }
+        /** 双击放到多大：至少 2.5 倍；长截图放到跟屏幕一样宽，正好能读 */
+        fun tapScale(fittedW: Float, w: Float) = maxOf(2.5f, w / fittedW.coerceAtLeast(1f)).coerceAtMost(MAX)
+    }
+}
+
+/** 点开的大图：两指放大、拖着看，双击放大 / 还原，点一下关掉 */
 @Composable
 internal fun ImageViewer(path: String, load: ImageLoader?, onClose: () -> Unit) {
     val img by produceState<ImageBitmap?>(null, path, load) { value = load?.invoke(path, 1600) ?: load?.invoke(path, 480) }
+    var zoom by remember(path) { mutableStateOf(Zoom()) }
+    val near by remember(path) { derivedStateOf { zoom.scale > 1.3f } }
+    // 放大了再要一张更清楚的；要不到就用手上这张
+    val sharp by produceState<ImageBitmap?>(null, path, near) { if (near && value == null) value = load?.invoke(path, SHARP) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(
-            Modifier.fillMaxSize().background(Color(0xF0000000)).clickable { onClose() },
+        val first = img
+        if (first == null) Box(Modifier.fillMaxSize().background(Color(0xF0000000)).clickable { onClose() }, contentAlignment = Alignment.Center) {
+            Text("正在从电脑取图… ${path.substringAfterLast('/')}", color = AdeDim, fontSize = 13.sp)
+        } else Box(
+            Modifier.fillMaxSize().background(Color(0xF0000000)).clipToBounds()
+                .pointerInput(first) {
+                    detectTransformGestures { c, pan, by, _ ->
+                        val w = size.width.toFloat(); val h = size.height.toFloat()
+                        val (iw, ih) = Zoom.fit(first.width, first.height, w, h)
+                        zoom = zoom.move(by, c.x - w / 2, c.y - h / 2, pan.x, pan.y, iw, ih, w, h)
+                    }
+                }
+                .pointerInput(first) {
+                    detectTapGestures(onDoubleTap = { p ->
+                        val w = size.width.toFloat(); val h = size.height.toFloat()
+                        val (iw, ih) = Zoom.fit(first.width, first.height, w, h)
+                        zoom = if (zoom.scale > 1.05f) Zoom() else zoom.move(Zoom.tapScale(iw, w), p.x - w / 2, p.y - h / 2, 0f, 0f, iw, ih, w, h)
+                    }) { onClose() }
+                },
             contentAlignment = Alignment.Center
         ) {
-            val bmp = img
-            if (bmp != null) {
-                Image(bitmap = bmp, contentDescription = path.substringAfterLast('/'), contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth())
-            } else {
-                Text("正在从电脑取图… ${path.substringAfterLast('/')}", color = AdeDim, fontSize = 13.sp)
-            }
+            Image(
+                bitmap = sharp ?: first, contentDescription = path.substringAfterLast('/'), contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x; translationY = zoom.y }
+            )
         }
     }
 }
+
+/** 放大后要的那张：长边最多这么多像素 */
+internal const val SHARP = 3200
 
 /**
  * 汇报多半是照电脑宽度写的：换成手机宽度，再用 fit.js 把放不下的多栏、表格、图重排。

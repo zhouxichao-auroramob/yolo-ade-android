@@ -94,7 +94,8 @@ data class DisplayMessage(
     val at: Long,
     val parts: List<String> = listOf(text),
     val ran: List<LiveStep> = emptyList(), // 说完以后做的步骤
-    val voice: Boolean = false // 语音说的
+    val voice: Boolean = false, // 语音说的
+    val raws: List<String> = emptyList() // 开了转翻译：每段（跟 parts 对着）真正的原文，没翻的是空
 )
 
 data class ListItem(val depth: Int, val number: Int?, val text: String)
@@ -168,6 +169,24 @@ fun apiErrorText(t: String): String {
     }
 }
 
+private val LIST_START = Regex("^\\s*([-*•]|\\d+[.)])\\s")
+
+/** 翻过的回复：一段原文、对着这段的译文；段数对不上就整篇对整篇。原文是空的就是这段没翻 */
+fun twoLang(raw: String, text: String): List<Pair<String, String>> {
+    fun cut(t: String): List<String> {
+        val out = mutableListOf<String>(); val buf = mutableListOf<String>(); var fence = false
+        fun end() {
+            val b = buf.joinToString("\n"); buf.clear(); if (b.isBlank()) return
+            if (out.isNotEmpty() && LIST_START.containsMatchIn(b) && LIST_START.containsMatchIn(out.last())) out[out.lastIndex] += "\n\n" + b else out.add(b)
+        }
+        t.split('\n').forEach { l -> if (l.trimStart().startsWith("```")) fence = !fence; if (l.isBlank() && !fence) end() else buf.add(l) }
+        end(); return out
+    }
+    if (raw.isBlank()) return listOf("" to text)
+    val a = cut(raw); val b = cut(text)
+    return if (a.size == b.size) a.zip(b) { x, y -> (if (x == y) "" else x) to y } else listOf(raw to text)
+}
+
 fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
     val cleaned = rawMessages.mapNotNull { m ->
         if (m.role == "user") {
@@ -177,7 +196,14 @@ fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
         else m
     }
     val groups = mutableListOf<DisplayMessage>()
-    cleaned.forEachIndexed { idx, m ->
+    // 编号不能带「第几条」：只留最近几十条，来一条新的前面就整体挪一位，编号全变，列表会跳
+    val used = HashMap<String, Int>()
+    fun idOf(role: String, m: Line): String {
+        val base = if (m.at > 0L) "$role:${m.at}" else "$role:t${m.text.hashCode()}"
+        val n = used.merge(base, 1, Int::plus)!!
+        return if (n == 1) base else "$base:$n"
+    }
+    cleaned.forEach { m ->
         val role = if (m.role == "user" && m.text.startsWith("[ADE · ")) "note" else m.role
         val prev = groups.lastOrNull()
         val mergeable = prev != null && (
@@ -191,10 +217,11 @@ fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
                 text = combined,
                 at = maxOf(prev.at, m.at),
                 parts = prev.parts + m.text,
-                ran = prev.ran + m.ran
+                ran = prev.ran + m.ran,
+                raws = prev.raws + m.raw
             )
         } else {
-            groups.add(DisplayMessage("${role}:${m.at}:$idx", role, m.text, m.at, listOf(m.text), m.ran, m.voice))
+            groups.add(DisplayMessage(idOf(role, m), role, m.text, m.at, listOf(m.text), m.ran, m.voice, listOf(m.raw)))
         }
     }
     return groups

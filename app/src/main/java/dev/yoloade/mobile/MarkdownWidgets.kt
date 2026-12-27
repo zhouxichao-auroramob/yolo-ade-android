@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -526,6 +527,10 @@ internal fun MessageBubble(
             // 你发的话：「[图1：/路径]」只留「[图1]」，图摆在气泡下面
             val shots = if (mine) attachedImages(msg.text) else emptyList()
             val displayText = if (!mine && foldTodo) stripTodoSection(msg.text) else if (mine) hideAttachmentPaths(msg.text) else msg.text
+            // 开了转翻译：真正发给 agent 的那句平时收着，标一个「已翻译」，点了在原话下面展开
+            val sent = remember(msg.raws, mine) { if (mine) msg.raws.map { hideAttachmentPaths(ownWords(it)) }.filter { it.isNotBlank() }.joinToString("\n") else "" }
+            var sentOpen by androidx.compose.runtime.saveable.rememberSaveable(msg.id) { mutableStateOf(false) }
+            val showSent = sentOpen && sent.isNotBlank()
             Column(
                 Modifier.fillMaxWidth(),
                 horizontalAlignment = if (mine) Alignment.End else Alignment.Start
@@ -539,6 +544,12 @@ internal fun MessageBubble(
                     if (msg.at > 0L) {
                         Text(formatTime(msg.at), fontSize = 11.sp, color = AdeDim.copy(alpha = 0.72f))
                     }
+                    if (sent.isNotBlank()) Text(
+                        "已翻译",
+                        fontSize = 11.sp,
+                        color = if (showSent) AdeBlue else AdeDim.copy(alpha = 0.78f),
+                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { sentOpen = !sentOpen }.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
                     Text(
                         "复制",
                         fontSize = 11.sp,
@@ -560,12 +571,26 @@ internal fun MessageBubble(
                     else Modifier.padding(top = 3.dp).fillMaxWidth()
                 ) {
                     if (mine) {
-                        Text(
-                            text = withMentionMarks(buildInlineMarkdown(displayText)),
-                            fontSize = 14.5.sp,
-                            lineHeight = 21.sp,
-                            color = AdeText
-                        )
+                        Column {
+                            Text(
+                                text = withMentionMarks(buildInlineMarkdown(displayText)),
+                                fontSize = 14.5.sp,
+                                lineHeight = 21.sp,
+                                color = AdeText
+                            )
+                            if (showSent) Text(sent, Modifier.padding(top = 5.dp), fontSize = 12.5.sp, lineHeight = 18.sp, color = AdeDim)
+                        }
+                    } else if (msg.raws.any { it.isNotBlank() }) {
+                        // 原文在上（浅一点），译文在下
+                        val pairs = remember(msg.parts, msg.raws, foldTodo) {
+                            msg.parts.flatMapIndexed { i, t -> twoLang(msg.raws.getOrElse(i) { "" }, if (foldTodo && i == msg.parts.lastIndex) stripTodoSection(t) else t) }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pairs.forEach { (src, t) ->
+                                if (src.isNotBlank()) MarkdownContent(src, onCopyCode = onCopy, modifier = Modifier.alpha(0.6f))
+                                MarkdownContent(t, onCopyCode = onCopy)
+                            }
+                        }
                     } else {
                         MarkdownContent(displayText, onCopyCode = onCopy)
                     }

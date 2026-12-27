@@ -77,9 +77,9 @@ data class Task(
     val doing: String = ""
 )
 
-data class Line(val role: String, val text: String, val at: Long, val ran: List<LiveStep> = emptyList(), val voice: Boolean = false)
+data class Line(val role: String, val text: String, val at: Long, val ran: List<LiveStep> = emptyList(), val voice: Boolean = false, val raw: String = "")
 
-private fun lineOf(o: JSONObject) = Line(o.string("role"), o.string("text"), o.optLong("at", 0L), o.optJSONArray("ran")?.items(::stepOf).orEmpty(), o.optBoolean("voice"))
+private fun lineOf(o: JSONObject) = Line(o.string("role"), o.string("text"), o.optLong("at", 0L), o.optJSONArray("ran")?.items(::stepOf).orEmpty(), o.optBoolean("voice"), o.string("raw"))
 
 data class ContextUsage(val used: Long, val window: Long) {
     val percent: Int get() = if (window <= 0L) 0 else ((used * 100L + window / 2L) / window).toInt().coerceIn(0, 100)

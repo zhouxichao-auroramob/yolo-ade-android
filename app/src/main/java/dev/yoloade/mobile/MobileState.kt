@@ -345,7 +345,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         val bytes = runCatching { bridge.image(device, id, path, size) }.getOrNull() ?: return null
         val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
         val img = bmp.asImageBitmap()
-        synchronized(images) { images[key] = img }
+        if (size < SHARP) synchronized(images) { images[key] = img } // 最清楚的那张太占内存，看完就放掉
         return img
     }
 

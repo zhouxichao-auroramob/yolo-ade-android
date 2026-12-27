@@ -231,4 +231,12 @@ class TodoAndFormatTest {
         assertEquals(2, two.subs.size)
         assertEquals(2, todoItems("1. 分别回一下：\n- 回「甲可以」\n- 回「乙可以」").single().subs.size)
     }
+
+    @Test
+    fun translatedReplyPutsEachOriginalAboveItsTranslation() {
+        assertEquals(listOf("Fixed it." to "修好了。", "- one\n\n- two" to "- 一\n\n- 二", "" to "```\na\n\nb\n```"),
+            twoLang("Fixed it.\n\n- one\n\n- two\n\n```\na\n\nb\n```", "修好了。\n\n- 一\n\n- 二\n\n```\na\n\nb\n```"))
+        assertEquals(listOf("a\n\nb" to "甲"), twoLang("a\n\nb", "甲"))
+        assertEquals(listOf("" to "本来就是中文"), twoLang("", "本来就是中文"))
+    }
 }

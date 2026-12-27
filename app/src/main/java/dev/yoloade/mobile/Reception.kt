@@ -243,8 +243,7 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
     val pic = { n: String -> s.people.find { it.name == n }?.avatar.orEmpty() }
     val list = key(task.id) { rememberLazyListState() }
     LaunchedEffect(chat?.key) { list.scrollToItem(0) }
-    // 列表倒着排：第 0 个就是最下面。正看着最新的才跟过去，往上翻着看旧的不打断
-    LaunchedEffect(rows.lastOrNull()?.id, rows.lastOrNull()?.steps?.size, todo.size) { if (list.firstVisibleItemIndex < 2) list.scrollToItem(0) }
+    FollowLatest(list, listOf(rows.lastOrNull()?.id, rows.lastOrNull()?.steps?.size, todo.size))
 
     if (data != null) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(if (data.running) "接待中" else if (data.on) "正在接上…" else "没在接待" + if (data.err.isNotEmpty()) "：${data.err}" else "", fontSize = 12.5.sp, color = if (data.running) AdeGreen else AdeAmber)

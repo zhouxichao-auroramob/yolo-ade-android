@@ -644,7 +644,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     val out = s.outbox?.takeIf { it.first == task.id }
     val echoed = out != null && real.takeLast(6).any { it.role == "user" && it.text.contains(out.second.take(40)) }
     LaunchedEffect(echoed) { if (echoed) s.outbox = null }
-    val messages = if (out != null && !echoed) real + Line("user", out.second, System.currentTimeMillis()) else real
+    val sentAt = remember(out) { System.currentTimeMillis() }
+    val messages = remember(real, out, echoed) { if (out != null && !echoed) real + Line("user", out.second, sentAt) else real }
     val displayMessages = remember(messages) { groupMessages(messages) }
     val shownPics = remember(displayMessages) { displayMessages.filter { it.role == "image" || it.role == "user-image" }.flatMap { it.parts }.toSet() }
     val todoCard = remember(task.id, task.status, task.parent, messages, s.hiddenTodos.toList(), s.sendingTask) {
@@ -658,9 +659,9 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     }
 
     val scroll = key(task.id) { rememberLazyListState() }
-    LaunchedEffect(task.id, displayMessages.lastOrNull()?.id, displayMessages.lastOrNull()?.text?.length) {
-        if (displayMessages.isNotEmpty() && scroll.firstVisibleItemIndex < 2) scroll.scrollToItem(0)
-    }
+    FollowLatest(scroll, displayMessages.lastOrNull()?.let { listOf(it.id, it.text.length, it.raws.sumOf(String::length), it.ran.size) })
+    // 自己刚发了一句：回到最下面看它
+    LaunchedEffect(out) { if (out != null) scroll.scrollToItem(0) }
 
     val convScope = rememberCoroutineScope()
     Box(Modifier.weight(1f)) {
@@ -735,7 +736,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
             }
         }
     }
-    JumpButton(visible = scroll.firstVisibleItemIndex > 2, label = "回到最新", up = false) { convScope.launch { scroll.animateScrollToItem(0) } }
+    JumpButton(visible = awayFromLatest(scroll), label = "回到最新", up = false) { convScope.launch { scroll.animateScrollToItem(0) } }
     }
 
     if (s.sendingTask == task.id) {
@@ -780,7 +781,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
         hasTodoCard = showTodoCard,
         onJumpToRole = s::openTask,
         answered = s.sendingTask == task.id || displayMessages.lastOrNull()?.role == "user",
-        justPicked = s.justPicked()
+        justPicked = s.justPicked(),
+        hasSecretCard = detail?.secrets.orEmpty().isNotEmpty()
     )
 
     // 要输密码的命令
