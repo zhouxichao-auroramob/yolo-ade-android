@@ -95,6 +95,7 @@ data class DisplayMessage(
     val parts: List<String> = listOf(text),
     val ran: List<LiveStep> = emptyList(), // 说完以后做的步骤
     val voice: Boolean = false, // 语音说的
+    val ades: List<AdeBlock> = emptyList(), // 回复里的组件
     val raws: List<String> = emptyList() // 开了转翻译：每段（跟 parts 对着）真正的原文，没翻的是空
 )
 
@@ -184,7 +185,7 @@ fun twoLang(raw: String, text: String): List<Pair<String, String>> {
     }
     if (raw.isBlank()) return listOf("" to text)
     val a = cut(raw); val b = cut(text)
-    return if (a.size == b.size) a.zip(b) { x, y -> (if (x == y) "" else x) to y } else listOf(raw to text)
+    return if (a.size == b.size) a.zip(b) { x, y -> (if (x == y) "" else x) to y } else listOf(withoutAde(raw) to text)
 }
 
 fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
@@ -218,10 +219,11 @@ fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
                 at = maxOf(prev.at, m.at),
                 parts = prev.parts + m.text,
                 ran = prev.ran + m.ran,
-                raws = prev.raws + m.raw
+                raws = prev.raws + m.raw,
+                ades = prev.ades + m.ade
             )
         } else {
-            groups.add(DisplayMessage(idOf(role, m), role, m.text, m.at, listOf(m.text), m.ran, m.voice, listOf(m.raw)))
+            groups.add(DisplayMessage(idOf(role, m), role, m.text, m.at, listOf(m.text), m.ran, m.voice, m.ade, listOf(m.raw)))
         }
     }
     return groups
@@ -234,7 +236,6 @@ private val HEADING_RE = Regex("^(#{1,6})\\s+(.*)$")
 private val QUOTE_RE = Regex("^\\s*>\\s?(.*)$")
 private val UL_RE = Regex("^\\s*[-*•]\\s+(.*)$")
 private val OL_RE = Regex("^\\s*(\\d+)[.)]\\s+(.*)$")
-private val FENCE_RE = Regex("^\\s*```([\\w.+-]*)\\s*$")
 
 fun parseMarkdownBlocks(text: String): List<MdBlock> {
     val out = mutableListOf<MdBlock>()
@@ -294,27 +295,27 @@ fun parseMarkdownBlocks(text: String): List<MdBlock> {
         flushPara(); flushList(); flushTable(); flushQuote()
     }
 
-    var inCode = false
+    var inCode = 0 // 开头用了几个反引号
     var codeLang = ""
     val codeBuf = mutableListOf<String>()
 
     for (line in lines) {
-        val fence = FENCE_RE.matchEntire(line)
-        if (fence != null) {
-            if (!inCode) {
+        val fence = fenceOf(line)
+        if (fence != null && (inCode == 0 || (fence.first >= inCode && fence.second.isEmpty()))) {
+            if (inCode == 0) {
                 flushAll()
-                inCode = true
-                codeLang = fence.groupValues[1]
+                inCode = fence.first
+                codeLang = fence.second.substringBefore(' ')
                 codeBuf.clear()
             } else {
                 out.add(MdBlock.CodeBlock(codeLang, codeBuf.joinToString("\n")))
-                inCode = false
+                inCode = 0
                 codeLang = ""
                 codeBuf.clear()
             }
             continue
         }
-        if (inCode) {
+        if (inCode > 0) {
             codeBuf.add(line)
             continue
         }
@@ -359,7 +360,7 @@ fun parseMarkdownBlocks(text: String): List<MdBlock> {
         flushList(); flushTable(); flushQuote()
         para.add(line)
     }
-    if (inCode && codeBuf.isNotEmpty()) {
+    if (inCode > 0 && codeBuf.isNotEmpty()) {
         out.add(MdBlock.CodeBlock(codeLang, codeBuf.joinToString("\n")))
     }
     flushAll()

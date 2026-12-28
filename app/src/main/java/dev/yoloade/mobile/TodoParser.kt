@@ -43,6 +43,7 @@ internal fun quotedRun(str: String, start: Int): List<String> {
     }
     return out
 }
+private val OPTION_CODE_RE = Regex("^\\d*[A-F](?![A-Za-z])")
 private val NEG_REPLY_RE = Regex("(不要|别|不用|无需|don'?t|do not)\\s*$", RegexOption.IGNORE_CASE)
 private val QUOTED_RE = Regex("[「“\"]([^」”\"\\n]{1,60})[」”\"]")
 private val CHOOSE_TWO_RE = Regex(
@@ -171,9 +172,13 @@ fun stripTodoSection(text: String): String {
     val lines = text.split('\n')
     val (at, end) = todoSectionRange(text) ?: return text
     if (end != lines.size) return text
-    val before = lines.subList(0, at).joinToString("\n").trimEnd()
+    // 组件还要在这儿操作，不跟着收起来
+    val before = listOf(lines.subList(0, at).joinToString("\n").trimEnd(), onlyAde(lines.subList(at, end).joinToString("\n"))).filter { it.isNotEmpty() }.joinToString("\n\n")
     return before.ifEmpty { text }
 }
+
+/** 选项已经做成按钮，问题里不再列一遍（和 Mac 的 noChoiceLines 一样） */
+internal fun noChoiceLines(body: String): String = body.split('\n').filterNot { CHOICE_LINE_RE.matches(it) }.joinToString("\n").trim()
 
 fun choicesOf(text: String): List<ChoiceOption>? {
     val out = mutableListOf<ChoiceOption>()
@@ -242,8 +247,9 @@ fun replyOpts(text: String): List<String>? {
     val qs = mutableListOf<String>()
     for (m in REPLY_START_RE.findAll(plain)) {
         val before = plain.substring(maxOf(0, m.range.first - 6), m.range.first)
-        if (NEG_REPLY_RE.containsMatchIn(before)) continue
-        for (v in quotedRun(plain, m.range.last + 1)) if (v !in qs) qs.add(v)
+        // 「要回「1A」，不用回「1B」」：引号里是选项编号，「不用」是在说这个选项的意思，照样给按钮
+        val not = NEG_REPLY_RE.containsMatchIn(before)
+        for (v in quotedRun(plain, m.range.last + 1)) if (v !in qs && (!not || OPTION_CODE_RE.containsMatchIn(v))) qs.add(v)
     }
     if (qs.isEmpty()) {
         val m = CHOOSE_TWO_RE.find(plain)
@@ -444,7 +450,7 @@ fun extractTodoCard(
         while (idx > 0 && messages[idx - 1].role == "assistant") idx--
         for (i in idx..messages.lastIndex) {
             if (isNotEmpty()) append("\n\n")
-            append(messages[i].text)
+            append(withoutAde(messages[i].text)) // 组件自己带发送，不进「要你处理的」
         }
     }
     val body = todoOf(mergedText)

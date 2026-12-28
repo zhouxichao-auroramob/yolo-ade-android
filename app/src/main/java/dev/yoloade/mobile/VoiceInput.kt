@@ -25,7 +25,7 @@ import kotlinx.coroutines.withContext
  * 手机没有能用的语音识别（国内很多安卓机没有）：照样按住说，录音交给电脑转，也是边说边出字。
  * 系统的识别一停顿就结束：还按着就接着再听，前面听到的接在一起。
  */
-internal class VoiceInput(private val ctx: Context, private val scope: CoroutineScope) {
+internal class VoiceInput(private val ctx: Context, private val scope: CoroutineScope) : VoiceEar {
     var listening by mutableStateOf(false); private set
     var text by mutableStateOf(""); private set
     var level by mutableFloatStateOf(0f); private set
@@ -58,22 +58,32 @@ internal class VoiceInput(private val ctx: Context, private val scope: Coroutine
     private var peek: Job? = null
     private var job: Job? = null
     /** 这次是录音给电脑转的：字隔一两秒来一批，不是每个字都来 */
-    val viaMac get() = mic != null
+    override val viaMac get() = hands || mic != null
+    /** 连续语音：没人松手，一直录着，分段交给电脑转 */
+    private var hands = false
+    private var ear = Ear()
+    /** 录到哪儿的已经转成字了 */
+    private var heardTo = 0L
+    /** 停下来了，说过的也都转成字了 */
+    override val settled get() = System.currentTimeMillis().let { ear.quiet(it) >= 700 && ear.last + 250 <= heardTo }
+    /** 真停了多久才又开口的（听声音，不看出字：交给电脑转时字是一批一批来的） */
+    override fun takeGap() = ear.takeGap()
 
     private fun phoneAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(ctx) ||
         (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx))
 
     fun start(
         onFinal: (String) -> Unit, onError: (String) -> Unit, toText: suspend (ByteArray) -> String, macReady: Boolean,
-        onLive: (String) -> Unit = {}, onSegment: (String) -> Unit = {}
+        onLive: (String) -> Unit = {}, onSegment: (String) -> Unit = {}, hands: Boolean = false
     ) {
         cancel()
+        this.hands = hands; ear = Ear(); heardTo = 0
         this.onFinal = onFinal; this.onError = onError; this.toText = toText
         this.onLive = onLive; this.onSegment = onSegment
         done = ""; part = ""; tries = 0; text = ""; level = 0f; holding = true; listening = true
         pressedAt = System.currentTimeMillis()
         // 先用电脑转：它认得这个任务的术语和常联系的人名，吵的地方也稳；连不上电脑才用手机自己的
-        val mac = useMac || !phoneAvailable() || (macReady && System.currentTimeMillis() > macBadUntil)
+        val mac = hands || useMac || !phoneAvailable() || (macReady && System.currentTimeMillis() > macBadUntil)
         log(if (mac) "开始：录音给电脑转" else "开始：手机识别")
         if (mac) record() else listen()
     }
@@ -153,12 +163,14 @@ internal class VoiceInput(private val ctx: Context, private val scope: Coroutine
         mic = m; text = done
         meter = scope.launch {
             while (isActive) {
-                level = m.level
-                if (m.ms > 180_000) { stop(); break }   // 一次最多 3 分钟，跟电脑上一样
+                level = (mic ?: break).level
+                ear.hear(level, System.currentTimeMillis())
+                if (!hands && m.ms > 180_000) { stop(); break }   // 一次最多 3 分钟，跟电脑上一样
                 delay(50)
             }
         }
         val conv = toText ?: return
+        if (hands) { peek = scope.launch { follow(conv) }; return }
         peek = scope.launch {
             var had = 0L; var bad = 0
             while (isActive && bad < 2) {
@@ -176,6 +188,45 @@ internal class VoiceInput(private val ctx: Context, private val scope: Coroutine
                 } catch (e: Exception) { bad++; log("边说边转没成：${e.message}") }
             }
         }
+    }
+
+    /** 连续语音的边说边转：没声音就不转（不白占电脑和流量）；停下来就换一段新的录，一段不会越录越长 */
+    private suspend fun follow(conv: suspend (ByteArray) -> String) {
+        var had = 0L; var bad = 0
+        while (true) {
+            delay(100)
+            val m = mic ?: return
+            val at = System.currentTimeMillis(); val len = m.ms
+            val spoken = ear.last > 0 && ear.last + 250 > heardTo
+            try {
+                if (!spoken) {
+                    // 说过的都转好了，又停了一会儿：前面的定下来，换一段
+                    if (len > 8_000 && ear.quiet(at) >= 1_000) { done = text; swap(m); had = 0 }
+                } else if (len > 50_000) {
+                    // 一口气说了快一分钟：先换新的接着录，旧的那段转完接上
+                    swap(m); had = 0
+                    val t = withContext(Dispatchers.IO) { m.pack()?.let { conv(it) } }?.trim().orEmpty()
+                    done = join(done, t); text = done; onLive?.invoke(done); bad = 0
+                } else if (len - had >= 700 || ear.quiet(at) >= 300) {
+                    had = len
+                    val t = withContext(Dispatchers.IO) { m.pack()?.let { conv(it) } }?.trim().orEmpty()
+                    heardTo = at; bad = 0
+                    if (t.isNotEmpty()) { text = join(done, t); onLive?.invoke(text) }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("边说边转没成：${e.message}")
+                if (mic == null || ++bad >= 4) { fail(e.message ?: "电脑没转出来，先不听了"); return }
+                delay(500L * bad)
+            }
+        }
+    }
+
+    /** 停掉这一段，马上接着录新的 */
+    private suspend fun swap(old: Mic) {
+        withContext(Dispatchers.IO) { old.stop() }
+        if (mic === old) { mic = null; mic = Mic(ctx.cacheDir) }
     }
 
     /** 录音停下，返回这次录的 */
@@ -220,7 +271,7 @@ internal class VoiceInput(private val ctx: Context, private val scope: Coroutine
     }
 
     /** 上滑取消（转文字的路上也能取消） */
-    fun cancel() {
+    override fun cancel() {
         holding = false
         job?.cancel(); job = null
         stopRecording()?.let { m -> scope.launch(Dispatchers.IO) { m.stop() } }

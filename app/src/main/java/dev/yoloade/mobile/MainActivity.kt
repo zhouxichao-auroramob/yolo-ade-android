@@ -647,7 +647,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     val sentAt = remember(out) { System.currentTimeMillis() }
     val messages = remember(real, out, echoed) { if (out != null && !echoed) real + Line("user", out.second, sentAt) else real }
     val displayMessages = remember(messages) { groupMessages(messages) }
-    val shownPics = remember(displayMessages) { displayMessages.filter { it.role == "image" || it.role == "user-image" }.flatMap { it.parts }.toSet() }
+    val shownPics = remember(displayMessages) { displayMessages.flatMap { if (it.role == "image" || it.role == "user-image") it.parts else if (it.role == "user") attachedImages(it.text) else emptyList() }.toSet() }
     val todoCard = remember(task.id, task.status, task.parent, messages, s.hiddenTodos.toList(), s.sendingTask) {
         extractTodoCard(task, messages, s.hiddenTodos, s.sendingTask == task.id)
             ?: TodoDrafts.stay(task, messages, s.hiddenTodos, s.sendingTask == task.id)
@@ -702,6 +702,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
             val posterLoader: PosterLoader = { path -> s.loadPoster(path) }
             LocalFiles.open = { path -> s.openFile(path) }
             RunCmd.run = { cmd -> s.runAsk = task.id to cmd }
+            val adeHost = AdeHost(task.id, { b, t, ok -> s.sendAde(task.id, b.key, t, ok) }, { s.putInDraft(task.id, it) }, copyText, imageLoader, s.working || !s.online)
             itemsIndexed(reversed, key = { _, m -> m.id }) { _, msg ->
                 Column {
                 MessageBubble(
@@ -715,7 +716,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                     },
                     loadImage = imageLoader,
                     loadPoster = posterLoader,
-                    shown = shownPics
+                    shown = shownPics,
+                    ade = adeHost
                 )
                 RanSteps(msg.ran, s::openDiff) { step, out -> s.copyStep(step, out, copyText) }
                 }

@@ -27,15 +27,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-data class AppRelease(val version: String, val code: Int, val url: String, val sha256: String, val size: Long, val notes: List<String>, val mirror: String = "")
+data class AppRelease(val version: String, val code: Int, val url: String, val sha256: String, val size: Long, val notes: List<String>, val mirror: String = "", val skipped: List<Pair<String, List<String>>> = emptyList())
+
+private fun lines(o: JSONObject) = o.optJSONArray("notes")?.let { n -> (0 until n.length()).map { n.optString(it) } }.orEmpty()
 
 /** 版本说明里安卓那一份；比现在装的新才返回 */
 internal fun newerRelease(android: JSONObject?, current: Int): AppRelease? {
     val a = android ?: return null
     val r = AppRelease(
         a.optString("version"), a.optInt("code"), a.optString("url"), a.optString("sha256").lowercase(), a.optLong("size"),
-        a.optJSONArray("notes")?.let { n -> (0 until n.length()).map { n.optString(it) } }.orEmpty(),
-        a.optString("mirror")
+        lines(a), a.optString("mirror"),
+        // 隔了几版没更新：中间那几版改了什么也列出来
+        a.optJSONArray("history")?.let { h -> (0 until h.length()).mapNotNull { h.optJSONObject(it) } }.orEmpty()
+            .filter { it.optInt("code") > current }.map { it.optString("v") to lines(it) }
     )
     return r.takeIf { it.code > current && it.url.startsWith("https://") && it.sha256.length == 64 }
 }
@@ -173,7 +177,13 @@ internal fun UpdateBanner(u: AppUpdate, onInstall: () -> Unit) {
             Column(Modifier.weight(1f).clickable(enabled = r.notes.isNotEmpty()) { open = !open }) {
                 Text("有新版 ${r.version}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = AdeText)
                 val sub = u.error.ifEmpty { if (u.progress != null) "正在下载 ${(u.progress!! * 100).toInt()}%" else "" }
-                if (sub.isEmpty()) ReleaseNotes(r.notes, open) else Text(sub, fontSize = 12.sp, lineHeight = 17.sp, color = if (u.error.isEmpty()) AdeDim else AdeAmber, maxLines = 3)
+                if (sub.isEmpty()) {
+                    ReleaseNotes(r.notes, open)
+                    if (open) r.skipped.forEach { (v, notes) ->
+                        Text(v, Modifier.padding(top = 10.dp), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AdeText)
+                        ReleaseNotes(notes, true)
+                    }
+                } else Text(sub, fontSize = 12.sp, lineHeight = 17.sp, color = if (u.error.isEmpty()) AdeDim else AdeAmber, maxLines = 3)
             }
             if (u.progress == null) {
                 Text(if (u.error.isEmpty()) "更新" else "再试", Modifier.padding(start = 10.dp).clip(RoundedCornerShape(16.dp)).background(AdeBlue).clickable(onClick = onInstall).padding(horizontal = 14.dp, vertical = 7.dp), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = AdeOnBlue)

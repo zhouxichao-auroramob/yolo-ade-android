@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -486,7 +487,14 @@ internal fun AskingCard(
         asking.questions.forEachIndexed { qi, q ->
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
-                    if (multiMode) "${qi + 1}. ${q.question}" else q.question,
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append(if (asking.questions.size > 1) "${qi + 1}. ${q.question}" else q.question)
+                        if (q.multi) {
+                            pushStyle(androidx.compose.ui.text.SpanStyle(color = AdeDim, fontSize = 12.sp, fontWeight = FontWeight.Normal))
+                            append("  可多选")
+                            pop()
+                        }
+                    },
                     color = AdeText,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -516,7 +524,11 @@ internal fun AskingCard(
                             color = if (selected) AdeWash else AdeCard,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, if (selected) AdeBlue else AdeBorder),
-                            modifier = Modifier.fillMaxWidth().alpha(if (tap.busy(group) && !selected) 0.38f else 1f).clickable(enabled = !working) {
+                            modifier = Modifier.fillMaxWidth().alpha(if (tap.busy(group) && !selected) 0.38f else 1f).toggleable(
+                                value = selected,
+                                enabled = !working,
+                                role = if (q.multi) androidx.compose.ui.semantics.Role.Checkbox else androidx.compose.ui.semantics.Role.RadioButton
+                            ) {
                                 freeText.remove(qi)
                                 if (q.multi) {
                                     val cur = multiPick[qi].orEmpty().toMutableSet()
@@ -531,6 +543,8 @@ internal fun AskingCard(
                             }
                         ) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PickMark(selected, q.multi)
+                                Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(opt.label, color = AdeText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                     if (opt.description.isNotBlank()) {
@@ -559,6 +573,34 @@ internal fun AskingCard(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) { TapLabel(tap, "$group/submit") { Text("提交", fontSize = 13.sp) } }
             }
+        }
+    }
+}
+
+/** 选项前面的记号：单选是圆点，多选是方框打勾 */
+@Composable
+private fun PickMark(on: Boolean, multi: Boolean) {
+    val edge = if (on) AdeBlue else AdeDim
+    val tick = AdeOnBlue
+    androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+        val w = 1.5.dp.toPx()
+        val line = androidx.compose.ui.graphics.drawscope.Stroke(w)
+        if (multi) {
+            val r = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
+            if (on) {
+                drawRoundRect(edge, cornerRadius = r)
+                val p = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(size.width * .25f, size.height * .52f)
+                    lineTo(size.width * .43f, size.height * .70f)
+                    lineTo(size.width * .76f, size.height * .32f)
+                }
+                drawPath(p, tick, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+            } else {
+                drawRoundRect(edge, androidx.compose.ui.geometry.Offset(w / 2, w / 2), androidx.compose.ui.geometry.Size(size.width - w, size.height - w), r, style = line)
+            }
+        } else {
+            drawCircle(edge, (size.minDimension - w) / 2, style = line)
+            if (on) drawCircle(edge, size.minDimension * .27f)
         }
     }
 }
@@ -606,6 +648,10 @@ internal fun TodoCard(
     CardFrame(title, brief, AdeAmber, folded, onFold) {
         when (model) {
             is TodoCardModel.Choices -> {
+                val ask = noChoiceLines(model.body.orEmpty())
+                if (ask.isNotEmpty()) {
+                    Text(buildInlineMarkdown(askOnly(ask)), color = AdeText, fontSize = 13.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
+                }
                 model.options.forEach { opt ->
                     Surface(
                         color = AdeCard,
@@ -753,13 +799,13 @@ internal fun TodoCard(
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Row(verticalAlignment = Alignment.Top) {
-                            Box(
+                            if (items.size > 1 || it.was) Box(
                                 Modifier.padding(top = 1.dp).size(18.dp).background(AdeSubtle, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(if (it.was) "·" else it.number.toString(), color = AdeAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
-                            Spacer(Modifier.width(8.dp))
+                            if (items.size > 1 || it.was) Spacer(Modifier.width(8.dp))
                             Text(
                                 buildInlineMarkdown(if (opts != null) askOnly(it.text) else untag(it.text)),
                                 fontSize = 13.5.sp,

@@ -39,5 +39,7 @@ class NestedQuoteTest {
             replyOpts("回「2A 测本机」「2B 试试「选中改写」和「右 Option」」「2C 先用几天」")
         )
         org.junit.Assert.assertEquals(listOf("1A", "1B"), replyOpts("回「1A」或「1B」"))
+        org.junit.Assert.assertEquals(listOf("1A", "1B"), replyOpts("要回「1A」，不用回「1B」"))
+        org.junit.Assert.assertEquals(listOf("继续"), replyOpts("不要回「好」，回「继续」"))
     }
 }

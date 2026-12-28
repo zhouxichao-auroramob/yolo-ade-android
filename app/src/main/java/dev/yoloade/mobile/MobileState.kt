@@ -96,7 +96,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         loadStashes()
         viewModelScope.launch {
             delay(5000)
-            while (true) { delay(if (update.check()) 6 * 3600_000L else 600_000L) }
+            while (true) { update.check(); delay(600_000L) }
         }
         viewModelScope.launch {
             signedIn = bridge.restore()
@@ -535,7 +535,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     }
 
     // 发送固定短语（要你做的、常用的话、我先睡了、/compact）：不动输入框里写了一半的草稿
-    fun sendFixed(id: String, text: String) {
+    fun sendFixed(id: String, text: String, onSent: () -> Unit = {}) {
         if (working || !online || text.isBlank()) return
         val at = detail?.lastAt ?: 0L
         val key = Triple("send-fixed", id, text)
@@ -550,10 +550,31 @@ class MobileState(app: Application) : AndroidViewModel(app) {
                 if (e.message?.contains("结果未知") != true) requests.remove(key)
                 throw e
             }
+            onSent()
             if (keyAtStart != streamKey) return@launchAction
             requests.remove(key)
             notice = this.text(R.string.sent)
         }
+    }
+
+    /** 回复里的组件：发出去，再告诉电脑这一块已经发过（两边都显示「已发送」） */
+    fun sendAde(id: String, key: String, text: String, onSent: () -> Unit) {
+        // 它正用选项问你：这时发过去会被当成那个问题的回答
+        if (detail?.asking != null || detail?.termMenu != null) { notice = "先回答下面卡片里的问题，再发这个"; return }
+        if (!online) { notice = "电脑不在线，连上了再发"; return }
+        val to = device
+        sendFixed(id, text) {
+            onSent()
+            viewModelScope.launch { runCatching { bridge.writeJson(to, writeBody("ade_sent", id).put("key", key).put("text", text)) } }
+        }
+    }
+
+    /** 接到输入框里，先不发 */
+    fun putInDraft(id: String, text: String) {
+        val cur = drafts[id].orEmpty()
+        drafts[id] = if (cur.isBlank()) text else cur.trimEnd() + "\n" + text
+        draftAt[id] = detail?.lastAt ?: 0L
+        notice = "放进输入框了"
     }
 
     /** 「还没送到 · 取回」：电脑不再重试，那句话放回输入框（输入框里有字就接在后面） */

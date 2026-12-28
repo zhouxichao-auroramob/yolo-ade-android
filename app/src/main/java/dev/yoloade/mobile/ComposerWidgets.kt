@@ -178,7 +178,17 @@ internal fun ConversationComposer(
     androidx.compose.runtime.DisposableEffect(task.id) { onDispose { voice.cancel() } }
     val askMic = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { ok -> s.notice = if (ok) "可以了，按住麦克风说话" else "没给麦克风权限，用不了语音输入" }
+    ) { ok -> s.notice = if (ok) "可以了：按住麦克风说话，点一下就一直听" else "没给麦克风权限，用不了语音输入" }
+    // 连续语音：点一下麦克风一直听，再点一下停；切走、锁屏就停，开着时屏幕不自己熄
+    val hands = androidx.compose.runtime.remember(task.id) { HandsFree(s, voiceScope, voice, task.id) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(hands, owner) {
+        val ob = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) hands.stop() }
+        owner.lifecycle.addObserver(ob)
+        onDispose { owner.lifecycle.removeObserver(ob); hands.stop() }
+    }
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(hands.on) { view.keepScreenOn = hands.on; onDispose { view.keepScreenOn = false } }
     val curDraft = androidx.compose.runtime.rememberUpdatedState(draft)
     var voiceCancel by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -285,10 +295,11 @@ internal fun ConversationComposer(
             }
         }
 
-        if (!voice.listening && s.voiceHint.isNotBlank()) Text(s.voiceHint, Modifier.padding(start = 16.dp, top = 8.dp), color = AdeDim, fontSize = 13.sp)
+        if ((!voice.listening || hands.on) && s.voiceHint.isNotBlank()) Text(s.voiceHint, Modifier.padding(start = 16.dp, top = 8.dp), color = AdeDim, fontSize = 13.sp)
 
         // 字直接写在输入框里，小胶囊只告诉你在听 / 在转文字、上滑取消
-        if (voice.listening) VoiceCapsule(if (voice.converting) voice.text else "", voice.level, voiceCancel)
+        if (hands.on) VoiceCapsule("一直听着，说完自己发", voice.level, false, "点麦克风停")
+        else if (voice.listening) VoiceCapsule(if (voice.converting) voice.text else "", voice.level, voiceCancel)
 
         Row(
             Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
@@ -330,7 +341,14 @@ internal fun ConversationComposer(
                                 val down = awaitFirstDown()
                                 val granted = androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
                                 if (!granted) { askMic.launch(android.Manifest.permission.RECORD_AUDIO); return@awaitEachGesture }
+                                // 正一直听着：点一下就停
+                                if (hands.on) {
+                                    down.consume()
+                                    while (awaitPointerEvent().changes.any { it.pressed }) Unit
+                                    hands.stop(); return@awaitEachGesture
+                                }
                                 voiceCancel = false
+                                val pressedAt = System.currentTimeMillis()
                                 // 说的字实时写进输入框；每段交给电脑上的快模型读：整理全文、听出指令、看你说完了没有（见 VoiceBrain）
                                 val tid = task.id
                                 val opts = quickList + (s.detail?.let { d -> extractTodoCard(task, d.messages, emptyList(), false) }?.let { m ->
@@ -339,7 +357,7 @@ internal fun ConversationComposer(
                                         is TodoCardModel.Form -> m.items.flatMap { it -> optsOf(it).orEmpty().map { o -> o.value } }
                                     }
                                 }.orEmpty())
-                                val brain = VoiceBrain(s, tid, voiceScope, voice, opts.distinct())
+                                val brain = VoiceBrain(PhoneDesk(s, tid, opts.distinct()), voiceScope, voice)
                                 var segmented = false
                                 voice.log = brain::log
                                 s.warmVoice(tid)
@@ -360,13 +378,16 @@ internal fun ConversationComposer(
                                     if (!ch.pressed) break
                                 }
                                 // 上滑取消：说的字不要了，输入框回到开始前
-                                if (voiceCancel) { voice.cancel(); brain.cancel() } else voice.stop()
+                                if (voiceCancel) { voice.cancel(); brain.cancel() }
+                                // 只点了一下：一直听着
+                                else if (!brain.broken && System.currentTimeMillis() - pressedAt < 350) { voice.cancel(); brain.cancel(); hands.buttons = { opts.distinct() }; hands.start() }
+                                else voice.stop()
                                 voiceCancel = false
                             }
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(painterResource(R.drawable.ic_mic), "按住说话", Modifier.size(20.dp), tint = if (voice.listening) AdeRed else AdeDim)
+                    Icon(painterResource(R.drawable.ic_mic), if (hands.on) "点一下停" else "按住说话，点一下一直听", Modifier.size(20.dp), tint = if (voice.listening || hands.on) AdeRed else AdeDim)
                 }
             }
             Spacer(Modifier.width(8.dp))
@@ -611,7 +632,7 @@ internal fun MentionPopup(s: MobileState, task: Task, draft: String) {
 
 /** 说话时浮在输入框上面的胶囊：红点 + 跟着声音跳的波形 + 说到现在的字；上滑到取消区变红 */
 @Composable
-internal fun VoiceCapsule(text: String, level: Float, cancelling: Boolean) {
+internal fun VoiceCapsule(text: String, level: Float, cancelling: Boolean, tip: String = "松手结束 · 上滑取消") {
     val bars = 16
     val seed = androidx.compose.runtime.remember { java.util.Random() }
     Row(
@@ -637,6 +658,6 @@ internal fun VoiceCapsule(text: String, level: Float, cancelling: Boolean) {
         Spacer(Modifier.width(10.dp))
         Text(text.ifBlank { if (cancelling) "松手就不要这次说的" else "在听…" }.takeLast(40), color = AdeText, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Clip, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        Text(if (cancelling) "松手取消" else "松手结束 · 上滑取消", color = if (cancelling) AdeRed else AdeDim, fontSize = 11.5.sp, maxLines = 1)
+        Text(if (cancelling) "松手取消" else tip, color = if (cancelling) AdeRed else AdeDim, fontSize = 11.5.sp, maxLines = 1)
     }
 }

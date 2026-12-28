@@ -233,7 +233,11 @@ internal fun MarkdownContent(
                 }
 
                 is MdBlock.CodeBlock -> {
-                    Column(
+                    // 回复里的组件：电脑认得出的画成组件，认不出的按原文摆
+                    val ade = LocalAde.current
+                    val hit = if (ade != null && block.language.equals("ade", true)) ade.second[remember(block) { adeHash(block.code) }]?.takeIf { it.parts.isNotEmpty() } else null
+                    if (hit != null) androidx.compose.runtime.key(hit.key) { AdeBlockView(hit, ade!!.first) }
+                    else Column(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
@@ -276,7 +280,7 @@ internal fun MarkdownContent(
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
-                        Text(
+                        if (!SmartCode(block.code, block.language)) Text(
                             text = block.code,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.5.sp,
@@ -339,41 +343,7 @@ internal fun MarkdownContent(
                     }
                 }
 
-                is MdBlock.Table -> {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, AdeBorder, RoundedCornerShape(8.dp))
-                    ) {
-                        Row(Modifier.background(AdeSubtle)) {
-                            block.headers.forEach { cell ->
-                                Text(
-                                    text = buildInlineMarkdown(cell),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AdeText,
-                                    modifier = Modifier.widthIn(min = 84.dp, max = 180.dp).padding(8.dp, 6.dp)
-                                )
-                            }
-                        }
-                        block.rows.forEachIndexed { idx, row ->
-                            HorizontalDivider(color = AdeBorder)
-                            Row(Modifier.background(if (idx % 2 == 0) AdeCodeBg else AdeCard)) {
-                                for (col in block.headers.indices) {
-                                    Text(
-                                        text = buildInlineMarkdown(row.getOrElse(col) { "" }),
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 18.sp,
-                                        color = AdeText,
-                                        modifier = Modifier.widthIn(min = 84.dp, max = 180.dp).padding(8.dp, 6.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                is MdBlock.Table -> MdTable(block.headers, block.rows, onCopyCode)
 
                 MdBlock.HorizontalRule -> {
                     HorizontalDivider(color = AdeBorder, modifier = Modifier.padding(vertical = 2.dp))
@@ -393,8 +363,14 @@ internal fun MessageBubble(
     loadImage: ImageLoader? = null,
     loadPoster: PosterLoader? = null,
     /** 这段对话里单独摆出来过的图，回复里再提到就不重复摆 */
-    shown: Set<String> = emptySet()
+    shown: Set<String> = emptySet(),
+    ade: AdeHost? = null
 ) {
+    if (ade != null && msg.ades.isNotEmpty()) {
+        val by = remember(msg.ades) { msg.ades.associateBy { it.mark } }
+        androidx.compose.runtime.CompositionLocalProvider(LocalAde provides (ade to by)) { MessageBubble(msg, task, foldTodo, onCopy, onOpenShortId, loadImage, loadPoster, shown) }
+        return
+    }
     // 点开看的那张图
     var viewing by remember { mutableStateOf<String?>(null) }
     viewing?.let { ImageViewer(it, loadImage) { viewing = null } }

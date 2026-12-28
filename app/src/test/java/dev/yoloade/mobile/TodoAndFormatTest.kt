@@ -239,4 +239,10 @@ class TodoAndFormatTest {
         assertEquals(listOf("a\n\nb" to "甲"), twoLang("a\n\nb", "甲"))
         assertEquals(listOf("" to "本来就是中文"), twoLang("", "本来就是中文"))
     }
+
+    @Test
+    fun choiceQuestionDoesNotRepeatOptions() {
+        assertEquals("缓存放哪里？", noChoiceLines("缓存放哪里？\nA. 内存（推荐）：改动小\n**B. Redis**：重启后还在"))
+        assertEquals("", noChoiceLines("A. 内存\nB. Redis"))
+    }
 }

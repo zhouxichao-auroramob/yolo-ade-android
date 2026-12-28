@@ -77,9 +77,9 @@ data class Task(
     val doing: String = ""
 )
 
-data class Line(val role: String, val text: String, val at: Long, val ran: List<LiveStep> = emptyList(), val voice: Boolean = false, val raw: String = "")
+data class Line(val role: String, val text: String, val at: Long, val ran: List<LiveStep> = emptyList(), val voice: Boolean = false, val raw: String = "", val ade: List<AdeBlock> = emptyList())
 
-private fun lineOf(o: JSONObject) = Line(o.string("role"), o.string("text"), o.optLong("at", 0L), o.optJSONArray("ran")?.items(::stepOf).orEmpty(), o.optBoolean("voice"), o.string("raw"))
+private fun lineOf(o: JSONObject) = Line(o.string("role"), o.string("text"), o.optLong("at", 0L), o.optJSONArray("ran")?.items(::stepOf).orEmpty(), o.optBoolean("voice"), o.string("raw"), adeBlocksOf(o.optJSONArray("ade")))
 
 data class ContextUsage(val used: Long, val window: Long) {
     val percent: Int get() = if (window <= 0L) 0 else ((used * 100L + window / 2L) / window).toInt().coerceIn(0, 100)
@@ -368,7 +368,7 @@ fun safetyCode(fp: String): String = fp.take(24).uppercase().chunked(4).joinToSt
 
 class Bridge(private val context: Context) {
     private val preferences = context.getSharedPreferences("relay", Context.MODE_PRIVATE)
-    private val saved = Saved(java.io.File(context.filesDir, "last"))
+    private val saved = Saved(java.io.File(context.filesDir, "last").also { AdeDrafts.file = java.io.File(it, "ade-drafts.json") })
     @Volatile private var token = ""
 
     /** 上次看到的项目和任务列表 */
@@ -488,6 +488,7 @@ class Bridge(private val context: Context) {
         preferences.edit().clear().apply()
         signedOut = true
         saved.clear()
+        AdeDrafts.clear()
         val old = token
         token = ""
         email = ""
