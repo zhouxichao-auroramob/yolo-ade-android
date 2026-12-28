@@ -43,6 +43,12 @@ class TodoAndFormatTest {
         assertEquals("已经整理好方案。", stripTodoSection(reply))
     }
 
+    @Test fun repliesAfterAParenthesisedNoteAreStillOptions() {
+        val t = "要不要接入，回「1A：把 `https://a.b/mcp` 配进去，写入 {URL}」（推荐）或「1B：先看报告，确认后再接」或「1C：先跑第 2 轮」。"
+        assertEquals(listOf("1A：把 https://a.b/mcp 配进去，写入 {URL}", "1B：先看报告，确认后再接", "1C：先跑第 2 轮"), replyOpts(t))
+        assertEquals("要不要接入", askOnly(t).trimEnd('，', '。'))
+    }
+
     @Test fun extractsChoicesCardAndIgnoresPureNotices() {
         val choiceMsg = """
             方案对比如下：

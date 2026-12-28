@@ -15,11 +15,11 @@ private val HEAD_RE = Regex("^\\s*(#{1,4}\\s+\\S|\\*\\*[^*]+\\*\\*\\s*[:：]?\\s
 private val CHOICE_LINE_RE = Regex("^\\s*(?:[-*•]\\s*)?(?:\\*\\*)?\\s*(?:方案|选项)?\\s*([A-F])\\s*([（(]\\s*(?:推荐|建议|[Rr]ecommended)\\s*[)）])?\\s*(?:\\*\\*)?\\s*[.、．:：)）]\\s*(.+)$")
 private val TAG_RE = Regex("^\\s*\\[(单选|填写|操作|引用|choice|input|action|ref)]\\s*", RegexOption.IGNORE_CASE)
 private val REPLY_BLOCK_RE = Regex(
-    "(?:回复?|答|reply(?: with)?)\\s*[：:]?\\s*((?:[「“\"][^」”\"\\n]{1,60}[」”\"]\\s*(?:或者|或是|或|、|/|，|,|or)?\\s*)+)",
+    "(?:回复?|答|reply(?: with)?)\\s*[：:]?\\s*((?:[「“\"][^」”\"\\n]{1,160}[」”\"]\\s*(?:[（(][^（）()\\n]{0,40}[)）])?\\s*(?:或者|或是|还是|或|、|/|，|,|or)?\\s*)+)",
     RegexOption.IGNORE_CASE
 )
 private val REPLY_START_RE = Regex("(?:回复?|答|reply(?: with)?)\\s*[：:]?\\s*(?=[「“\"])", RegexOption.IGNORE_CASE)
-private val QUOTE_SEP_RE = Regex("^\\s*(?:或者|或是|或|、|/|，|,|or)?\\s*", RegexOption.IGNORE_CASE)
+private val QUOTE_SEP_RE = Regex("^\\s*(?:[（(][^（）()\\n]{0,40}[)）])?\\s*(?:或者|或是|还是|或|、|/|，|,|；|;|or)?\\s*(?:回复?\\s*(?=[「“\"]))?", RegexOption.IGNORE_CASE)
 
 /** 从 i 开始连着的几个引号选项；引号里还套着引号（「2B 试试「选中改写」和「右 Option」」）按层数配对，取最外层（对齐 Mac） */
 internal fun quotedRun(str: String, start: Int): List<String> {
@@ -37,7 +37,7 @@ internal fun quotedRun(str: String, start: Int): List<String> {
         }
         if (depth != 0 || j >= str.length) break
         val inner = str.substring(i + 1, j).trim()
-        if (inner.isNotEmpty() && inner.length <= 80) out.add(inner)
+        if (inner.isNotEmpty() && inner.length <= 160) out.add(inner)
         i = j + 1
         i += QUOTE_SEP_RE.find(str.substring(i))?.value?.length ?: 0
     }
@@ -116,7 +116,7 @@ internal fun tagOf(text: String): String = TAG_RE.find(text)?.groupValues?.get(1
 internal fun untag(text: String): String = text.replaceFirst(TAG_RE, "")
 
 /** 末尾那句「回「1A …」或「1B …」」下面已经有按钮了，卡片里不再写一遍；整句就只有它时照样留着 */
-private val REPLY_TAIL = Regex("[，,;；\\s]*(?:请|可以|直接)?回复?\\s*「[^」]*」(?:\\s*(?:、|，|,|或者|或|/)?\\s*「[^」]*」)*\\s*[。.]?\\s*$")
+private val REPLY_TAIL = Regex("[，,;；\\s]*(?:请|可以|直接)?回复?\\s*「[^」]*」(?:\\s*[（(][^（）()\\n]{0,40}[)）])?(?:\\s*(?:、|，|,|或者|还是|或|/)?\\s*(?:回\\s*)?「[^」]*」(?:\\s*[（(][^（）()\\n]{0,40}[)）])?)*\\s*[。.]?\\s*$")
 internal fun askOnly(text: String): String = untag(text).let { t -> t.replace(REPLY_TAIL, "").trimEnd().ifBlank { t } }
 
 internal fun todoSectionRange(text: String): Pair<Int, Int>? {

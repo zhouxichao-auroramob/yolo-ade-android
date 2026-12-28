@@ -1,8 +1,8 @@
 // 手机上看电脑里的 HTML 汇报：页面多半是照电脑宽度写的，打开时按这台手机的宽度重新排一遍。
 // 只改放不下的地方；页面自己适配好了的不动
 (function () {
-  function fit() {
-    var W = document.documentElement.clientWidth;
+  function fit(document) {
+    var W = document.documentElement && document.documentElement.clientWidth;
     if (!W || W > 760 || !document.body) return;
     var all = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
     var set = function (e, k, v) { e.style.setProperty(k, v, 'important'); };
@@ -17,6 +17,12 @@
       e.parentNode.insertBefore(b, e); b.appendChild(e);
     };
     set(document.body, 'min-width', '0');
+    // 电脑上的小字（10、11px）在手机上看不清：至少 12.5px
+    all('body, body *').forEach(function (e) {
+      if (e.closest('svg') || !Array.prototype.some.call(e.childNodes, function (n) { return n.nodeType === 3 && n.textContent.trim(); })) return;
+      var z = parseFloat(getComputedStyle(e).fontSize);
+      if (z >= 7 && z < 12.5) { set(e, 'font-size', '12.5px'); var h = parseFloat(getComputedStyle(e).lineHeight); if (h && h < 17) set(e, 'line-height', '1.45'); }
+    });
     var els = all('body, body *').filter(function (e) { return !skip(e); });
     // 两边留白：电脑上的大留白收窄
     els.forEach(function (e) {
@@ -56,7 +62,7 @@
       if (!(vb && vb.width)) { if (e.getBoundingClientRect().width > box + 1) slide(e); return; }
       var size = 99;
       Array.prototype.forEach.call(e.querySelectorAll('text'), function (t) { size = Math.min(size, parseFloat(getComputedStyle(t).fontSize) || 99); });
-      var need = size === 99 ? box : Math.min(w, Math.max(box, w * Math.min(1, 9 / size)));
+      var need = size === 99 ? box : Math.min(w, Math.max(box, w * Math.min(1, 10.5 / size)));
       set(e, 'height', 'auto'); set(e, 'min-width', '0');
       if (need > box * 1.15) { set(e, 'max-width', 'none'); set(e, 'width', Math.round(need) + 'px'); slide(e); }
       else { set(e, 'max-width', '100%'); }
@@ -66,11 +72,29 @@
     all('table').forEach(function (e) {
       if (e.parentElement.closest('table')) return;
       // 有一列被挤成一两个字一行：表格放宽，左右滑着看
-      var row = 0, tight = Array.prototype.some.call(e.querySelectorAll('td,th'), function (d) { row = Math.max(row, d.parentElement.children.length); return words(d) > 30 && d.getBoundingClientRect().width < 100; });
-      if (tight) set(e, 'min-width', Math.min(900, row * 150) + 'px');
+      var row = 0, tight = Array.prototype.some.call(e.querySelectorAll('td,th'), function (d) { row = Math.max(row, d.parentElement.children.length); var c = getComputedStyle(d), w = d.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight), n = words(d); return (n > 30 && w < 80) || (n > 3 && w < parseFloat(c.fontSize) * 3.2 && d.scrollHeight > parseFloat(c.fontSize) * 5); });
+      if (tight) set(e, 'min-width', Math.min(900, row * (row > 3 ? 120 : 150)) + 'px');
       if (e.getBoundingClientRect().width > (e.parentElement.clientWidth || W) + 1) slide(e);
     });
+    // 嵌在里面的页面（流程图多半这样放）：里面也照手机宽度重排，再按内容撑高，不留一截空的
+    all('iframe').forEach(function (e) {
+      var inner = function () {
+        try {
+          var d = e.contentDocument; if (!d || !d.body || !words(d.body)) return;
+          set(e, 'width', '100%');
+          // 里面的脚本不跑，按钮点了没反应，还挡着图：不显示
+          Array.prototype.forEach.call(d.querySelectorAll('button,select,[role=toolbar]'), function (x) { set(x, 'display', 'none'); });
+          fit(d);
+          var h = Math.max(d.body.scrollHeight, Math.ceil(d.body.getBoundingClientRect().height));
+          if (h > 40) set(e, 'height', Math.min(h + 4, 6000) + 'px');
+        } catch (x) { }
+      };
+      if (!e.adeFit) { e.adeFit = 1; e.addEventListener('load', inner); }
+      inner();
+    });
     all('pre').forEach(function (e) { set(e, 'max-width', '100%'); set(e, 'overflow-x', 'auto'); });
+    // 差几个像素的：整页不跟着左右晃
+    if (document.documentElement.scrollWidth - W < 12) set(document.body, 'overflow-x', 'clip');
     // 还有写死宽度、不换行的
     els.forEach(function (e) {
       if (skip(e) || e.getBoundingClientRect().right <= W + 1) return;
@@ -83,7 +107,7 @@
       set(e, 'overflow-wrap', 'anywhere');
     });
   }
-  var go = function () { try { fit(); } catch (e) { } };
+  var go = function () { try { fit(document); } catch (e) { } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
   var w = window.innerWidth;
   window.addEventListener('resize', function () { if (window.innerWidth !== w) { w = window.innerWidth; go(); } });
