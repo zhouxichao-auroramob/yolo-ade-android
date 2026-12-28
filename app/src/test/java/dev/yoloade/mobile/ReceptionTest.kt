@@ -14,7 +14,8 @@ class ReceptionTest {
             listOf(msg("b", 30, owner = true, to = "小李"), msg("a", 10, replies = listOf(RcReply("结论", false, false, 20), RcReply("在查", true, false, 11)))),
             listOf(ask("q1", "a", "done", "不做"), ask("q2", "a", "open"))))
         assertEquals(listOf("a", "b"), rows.map { it.id })
-        assertEquals(listOf("先回了一句", "问了你：要不要做？ → 你定了：不做", ""), rows[0].steps.map { it.label })
+        assertEquals(listOf("先回了一句", "不做", ""), rows[0].steps.map { it.label })
+        assertEquals("你定了" to "要不要做？", rows[0].steps[1].let { it.who to it.sub })
         assertEquals("小王", rows[0].name)
         assertEquals("等你定", rows[0].status)
         assertEquals("发给 小李", rows[1].place)
@@ -35,7 +36,7 @@ class ReceptionTest {
     @Test fun aCardChoiceIsFoldedIntoTheMessageItAnswers() {
         val (rows, _) = receptionRows(data(listOf(msg("a", 10), msg("sys", 20, choice = "同意", from = "a", owner = true))))
         assertEquals(listOf("a"), rows.map { it.id })
-        assertEquals("同意", rows[0].steps.single().text)
+        assertEquals("你定了" to "同意", rows[0].steps.single().let { it.who to it.label })
     }
 
     @Test fun stepsApprovedTogetherBecomeOneCard() {
@@ -80,6 +81,24 @@ class ReceptionTest {
         assertEquals("接口已经好了", todo[0].reply); assertEquals("job", todo[0].kind)
         // 定完在办的：不催我，状态写「在办」
         assertEquals("在办", receptionRows(d.copy(feed = d.feed.map { it.copy(state = "done") })).first[0].status)
-        assertEquals(0 to true, receptionChats(d)[0].let { it.wait to it.busy })
+        assertEquals(listOf<Any>(0, true, true), receptionChats(d.copy(running = true), now = 1000)[0].let { listOf(it.wait, it.busy, it.job) })
+    }
+
+    @Test fun nothingLooksBusyWhenTheListenerIsOffOrItWentQuiet() {
+        val d = data(listOf(msg("om_a", 10, state = "", sender = "小王")))
+        fun of(x: RcData, now: Long) = receptionChats(x, now)[0].busy to receptionRows(x, now).first[0].status
+        assertEquals(true to "处理中", of(d, 1000))
+        assertEquals(false to "没处理完", of(d.copy(running = false), 1000))
+        assertEquals(false to "没处理完", of(d, 31 * 60_000L))
+    }
+
+    @Test fun aFinishedJobIsNotCalledADecision() {
+        val done = ask("q", "a", "done", "已经上线").copy(todo = true)
+        val step = receptionRows(data(listOf(msg("a", 10)), listOf(done))).first[0].steps.single()
+        assertEquals(listOf("办完了", "已经上线", ""), listOf(step.who, step.label, step.sub))
+    }
+
+    @Test fun expiredSignInIsReadFromTheMac() {
+        assertEquals(true, parseReception(org.json.JSONObject("""{"on":false,"relogin":true,"err":"登录失效了"}""")).relogin)
     }
 }
