@@ -9,8 +9,8 @@ android {
         applicationId 'dev.yoloade.mobile'
         minSdk 28
         targetSdk 36
-        versionCode 45
-        versionName '0.7.28'
+        versionCode 46
+        versionName '0.7.29'
     }
     buildFeatures {
         compose true

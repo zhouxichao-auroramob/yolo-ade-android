@@ -1175,6 +1175,11 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         s.newPrompt, { s.newPrompt = it }, label = { Text(stringResource(R.string.task_description)) },
                         minLines = 4, maxLines = 8, modifier = Modifier.fillMaxWidth(), shape = AdeShape, enabled = !s.working
                     )
+                    var expert by remember { mutableStateOf(false) }
+                    TextButton({ expert = !expert }, enabled = !s.working) {
+                        Icon(painterResource(R.drawable.ic_expert), null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("帮我提问")
+                    }
+                    if (expert) ExpertList(s.newPrompt) { expert = false; s.newPrompt = it }
                     Text(stringResource(R.string.task_permission), color = AdeDim, fontSize = 13.sp)
                     Button(
                         { p?.let { s.act("btn/create") { s.submit("create", it.id, s.newPrompt) } } },
