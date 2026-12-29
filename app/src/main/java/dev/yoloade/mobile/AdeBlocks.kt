@@ -32,13 +32,15 @@ data class AdePart(
     val x: List<String>, val series: List<AdeSeries>, val nodes: List<AdeNode>, val edges: List<AdeEdge>, val panes: List<AdePane>, val height: Int
 )
 data class AdeSent(val text: String, val at: Long)
-data class AdeBlock(val key: String, val parts: List<AdePart>, val send: List<AdeSeg>, val tr: Map<String, String>, val sent: AdeSent?, val done: Boolean) {
+data class AdeBlock(val key: String, val parts: List<AdePart>, val send: List<AdeSeg>, val tr: Map<String, String>, val sent: AdeSent?, val done: Boolean, /** 后面又问了一遍同样的事 */ val newer: Boolean = false) {
     /** 原文的记号：正文里的代码块按它找到是哪一块 */
     val mark: String get() = key.substringAfterLast('-')
     fun t(s: String) = tr[s] ?: s
     val all: List<AdePart> by lazy { flat(parts) }
     /** 要你操作的那几处 */
     val asks: List<AdePart> by lazy { all.filter { it.t in ASKS } }
+    /** 有没有要你答的（和电脑端 blocks::asks 一样） */
+    val asking: Boolean get() = send.isNotEmpty() || all.any { it.t == "buttons" }
     /** 快捷按钮里已经带上了表单的值：不用再另给一个「发送」 */
     val selfSent: Boolean by lazy { all.any { p -> p.t == "buttons" && p.items.any { i -> i.say.any { it.ref } } } }
 
@@ -85,7 +87,7 @@ fun adeBlocksOf(a: JSONArray?): List<AdeBlock> = a.each { it as JSONObject }.map
         AdeBlock(
             o.getString("key"), o.optJSONArray("parts").each { it as JSONObject }.mapIndexed { i, p -> partOf(p, "$i") }, segs(o.optJSONArray("send")),
             tr?.keys()?.asSequence()?.associateWith { tr.getString(it) }.orEmpty(),
-            o.optJSONObject("sent")?.let { AdeSent(it.optString("text"), it.optLong("at")) }, o.optBoolean("done")
+            o.optJSONObject("sent")?.let { AdeSent(it.optString("text"), it.optLong("at")) }, o.optBoolean("done"), o.optBoolean("newer")
         )
     }.getOrNull()
 }
@@ -152,7 +154,7 @@ class AdeDraft(b: AdeBlock, kept: JSONObject? = null) {
     fun again(b: AdeBlock) { againAt = shown(b)?.at ?: againAt; reopened = true }
     private var reopened by mutableStateOf(false)
     /** 它问完以后你已经说了别的：这一块过去了，不能再点（要改主意点「重新选择」） */
-    fun over(b: AdeBlock) = b.done && b.sent == null && sent == null && !reopened && (b.send.isNotEmpty() || b.all.any { it.t == "buttons" })
+    fun over(b: AdeBlock) = (b.done || b.newer) && b.sent == null && sent == null && !reopened && b.asking
 
     init {
         for (p in b.asks) when (p.t) {

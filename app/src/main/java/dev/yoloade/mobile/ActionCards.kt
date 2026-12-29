@@ -247,6 +247,8 @@ internal fun LiveActivityBar(
 
         // 后台命令行（对齐 Mac jobRow）
         if (open) jobs.forEach { first ->
+            // 点命令展开看全文，再点收起
+            var whole by remember(first.pid, first.cmd) { mutableStateOf(false) }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (first.who.isNotBlank()) "${first.who} 在看：" else if (first.service) "本地服务：" else "后台在跑：",
@@ -259,9 +261,9 @@ internal fun LiveActivityBar(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.5.sp,
                     color = AdeDim,
-                    maxLines = 1,
+                    maxLines = if (whole) 20 else 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).clickable(onClickLabel = if (whole) "收起" else "展开完整命令") { whole = !whole }.padding(vertical = 6.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(formatDuration(first.secs), fontSize = 11.sp, color = AdeDim)

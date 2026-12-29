@@ -49,6 +49,10 @@ class TodoAndFormatTest {
         assertEquals("要不要接入", askOnly(t).trimEnd('，', '。'))
     }
 
+    @Test fun nothingToDoIsNotATask() {
+        for (t in listOf("现在不用做什么，等小李改完找你看。", "目前没有要你做的事。", "没有", "无需你再做什么", "不用再做，已经好了")) assertTrue(t, isNotice(t))
+        for (t in listOf("选一个颜色", "没有权限，请你打开设置", "不用做什么大改，请确认标题")) assertFalse(t, isNotice(t))
+    }
     @Test fun extractsChoicesCardAndIgnoresPureNotices() {
         val choiceMsg = """
             方案对比如下：
@@ -192,6 +196,26 @@ class TodoAndFormatTest {
         assertEquals("（回复到一半断了）", apiErrorText("API Error: The response stopped arriving. The response above may be incomplete."))
         assertEquals("（没连上网）", apiErrorText("API Error: No internet route — check your connection or VPN (ENETUNREACH)"))
         assertEquals("API Error: something else", apiErrorText("API Error: something else"))
+    }
+
+    @Test fun theCardStaysUntilYouAnswer() {
+        val ask = Line("assistant", "好了。\n\n**要你做的**\n1. 选颜色。回「1A：蓝」或「1B：棕」\n2. 插上手机。回「2A：插好了」或「2B：晚点」", 1000L)
+        val news = Line("assistant", "后台任务结束了，没有新情况。", 3000L)
+        fun card(vararg l: Line) = extractTodoCard(mainTask, listOf(*l), emptyList(), false) as TodoCardModel.Form?
+        val first = card(ask)!!
+        // 后来的进展顶不掉它，也不会混进最后一条里
+        for (c in listOf(card(ask, news), card(ask, Line("user", "[ADE · 通知] 交回了", 2000L), news))) {
+            assertEquals(first.key, c!!.key)
+            assertEquals(first.items, c.items)
+        }
+        assertNull(extractTodoCard(mainTask, listOf(ask, news), listOf(first.key), false))
+        assertNull(card(ask, Line("user", "1A：蓝", 2000L), news))
+        assertNull(card(ask, Line("assistant", "**要你做的**\n目前无需操作。", 3000L)))
+        // 「上面那 2 个问题」要找到更早那条，不能找到它自己
+        val ref = Line("assistant", "**要你做的**\n1. 上面那 2 个问题也请定。\n2. 插上手机。回「2A：插好了」", 2000L)
+        assertEquals(first.items, earlierQs("上面那 2 个问题也请定。", listOf(ask, ref, news))?.items)
+        val form = AdeBlock("k", listOf(), listOf(AdeSeg("发", false)), emptyMap(), null, false)
+        assertNull(card(ask, news.copy(ade = listOf(form))))
     }
 
     @Test fun answersOnTheCardMoveToTheNextVersionOfTheQuestions() {

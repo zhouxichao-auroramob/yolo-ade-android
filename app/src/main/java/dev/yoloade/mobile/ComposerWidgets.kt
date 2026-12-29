@@ -305,7 +305,7 @@ internal fun ConversationComposer(
             Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            Box(Modifier.size(40.dp, 44.dp).clip(RoundedCornerShape(12.dp)).clickable { tray = if (tray == "tools" || tray == "expert") null else "tools" }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(40.dp, 44.dp).clip(RoundedCornerShape(12.dp)).clickable { tray = if (tray == "tools") null else "tools" }, contentAlignment = Alignment.Center) {
                 if (s.uploading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = AdeBlue, strokeWidth = 2.dp)
                 else Icon(painterResource(R.drawable.ic_add_circle), "工具", Modifier.size(23.dp), tint = if (tray == "tools") AdeBlue else AdeText)
             }
@@ -420,7 +420,7 @@ internal fun ConversationComposer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val summary = listOfNotNull(
-                taskSpecLabel(task, s.overview.models),
+                detail?.swap?.let { "现在用 ${prettyModel(it.to)}" } ?: taskSpecLabel(task, s.overview.models),
                 if (task.cli in setOf("claude", "codex", "agy", "")) permLabel(perm, task.cli) else null
             ).joinToString(" · ")
             Box(Modifier.weight(1f)) {
@@ -442,7 +442,7 @@ internal fun ConversationComposer(
                     pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                 }
                 ToolTile(R.drawable.ic_attach, "文件", enabled = s.online && !s.uploading) { tray = null; pickFile.launch(arrayOf("*/*")) }
-                ToolTile(R.drawable.ic_expert, "帮我提问") { tray = "expert" }
+                ToolTile(R.drawable.ic_expert, if (s.askOn(task.id)) "恢复原文" else "专业 prompt", highlight = s.askOn(task.id), enabled = s.online || s.askOn(task.id)) { tray = null; s.toggleAsk(task.id) }
                 if (isMain) {
                     ToolTile(R.drawable.ic_moon, "我先睡了", enabled = s.online && !s.working && detail != null && !detail.menu, onLongClick = { s.panel = Panel.Away }) {
                         tray = null
@@ -460,7 +460,6 @@ internal fun ConversationComposer(
                     ToolTile(R.drawable.ic_compare, "发给：" + (activeTarget?.let { it.role.ifBlank { it.model } } ?: "主 agent"), highlight = activeTarget != null) { tray = null; s.panel = Panel.Target }
                 }
             }
-            "expert" -> ExpertList(draft, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 10.dp)) { t -> tray = null; s.changeDraft(t) }
             "settings" -> Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
                 SettingRow("模型", taskSpecLabel(task, s.overview.models) + if (detail?.ultra == true) " · Ultracode" else "") { tray = null; s.openModelPicker(ModelPickerMode.Task) }
                 if (task.cli in setOf("claude", "codex", "agy", "")) {

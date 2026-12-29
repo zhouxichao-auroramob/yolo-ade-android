@@ -81,7 +81,7 @@ class ReceptionTest {
         assertEquals("接口已经好了", todo[0].reply); assertEquals("job", todo[0].kind)
         // 定完在办的：不催我，状态写「在办」
         assertEquals("在办", receptionRows(d.copy(feed = d.feed.map { it.copy(state = "done") })).first[0].status)
-        assertEquals(listOf<Any>(0, true, true), receptionChats(d.copy(running = true), now = 1000)[0].let { listOf(it.wait, it.busy, it.job) })
+        assertEquals(listOf<Any>(0, true, true), receptionChats(d.copy(running = true), now = 1000)[0].let { listOf(it.wait, it.busy, it.jobs.isNotEmpty()) })
     }
 
     @Test fun nothingLooksBusyWhenTheListenerIsOffOrItWentQuiet() {
@@ -100,5 +100,31 @@ class ReceptionTest {
 
     @Test fun expiredSignInIsReadFromTheMac() {
         assertEquals(true, parseReception(org.json.JSONObject("""{"on":false,"relogin":true,"err":"登录失效了"}""")).relogin)
+    }
+
+    @Test fun aJobShowsWhatTheMainTaskIsReallyDoing() {
+        val a = ask("q", "om_a", "open").copy(todo = true, main = "m")
+        fun at(status: String, doing: String = "", jobs: List<JobCmd> = emptyList(), attention: String = "", now: Long = 10 * 60_000, pushed: Long = 0): RcJob {
+            val m = Task("m", "p", "", "", "主任务", status, attention, emptyList(), "", 0, jobs.size, doing = doing, jobCmds = jobs)
+            return receptionJob(a, Overview(emptyList(), listOf(m)), m, now, pushed)
+        }
+        assertEquals("主任务正在做：核对权限", at("busy", "核对权限").text)
+        assertEquals(RcJobState.BUSY, at("idle", jobs = listOf(JobCmd("wait.py", 60))).state)
+        assertEquals("开着本地服务不算在办", "没办完", at("idle", jobs = listOf(JobCmd("dev", 60, service = true))).tag)
+        assertEquals("等你", at("idle", attention = "要你选").tag)
+        assertEquals("没办完" to RcJobState.STOP, at("idle").let { it.tag to it.state })
+        // 刚交过去、刚催过：给它一分钟动起来
+        assertEquals("在办", at("idle", now = 30_000).tag)
+        assertEquals("在办", at("idle", pushed = 10 * 60_000 - 5_000).tag)
+        // 它说了在等谁：不管主任务闲着还是在忙别的，都照那句写，也不催
+        val m = Task("m", "p", "", "", "主任务", "busy", "", emptyList(), "", 0, 0, doing = "别的事")
+        assertEquals(RcJob("在等", "等小王试用", RcJobState.WAIT), receptionJob(a.copy(wait = "等小王试用"), Overview(emptyList(), listOf(m)), m, 10 * 60_000))
+    }
+
+    @Test fun aJobIsTitledWithWhatTheUserDecided() {
+        val job = ask("q", "a", "open").copy(todo = true, text = "给 agent 看的一大段", why = "你选了「做」", topic = "要不要做？")
+        val title = { a: RcAsk -> receptionRows(data(listOf(msg("a", 10)), listOf(a))).second.single().let { it.title to it.why } }
+        assertEquals("要不要做？" to "你选了「做」", title(job))
+        assertEquals("给 agent 看的一大段" to "", title(job.copy(topic = "")))
     }
 }

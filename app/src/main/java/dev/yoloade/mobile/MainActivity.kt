@@ -602,10 +602,10 @@ private fun TaskRow(s: MobileState, task: Task, first: Boolean = true, last: Boo
                     )
                 }
                 if (task.subs.isNotEmpty()) {
-                    val run = task.subs.count { it.second }
+                    val run = task.subs.count { it.running }
                     Text(
                         if (run > 0) "子代理 $run 在跑" else "子代理 ${task.subs.size} 做完了",
-                        Modifier.background(AdeBlue.copy(alpha = 0.14f), RoundedCornerShape(6.dp)).padding(7.dp, 3.dp),
+                        Modifier.clip(RoundedCornerShape(6.dp)).background(AdeBlue.copy(alpha = 0.14f)).clickable { s.openSubs(task) }.padding(7.dp, 3.dp),
                         fontSize = 11.sp, color = if (run > 0) AdeBlue else AdeDim
                     )
                 }
@@ -657,6 +657,8 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     val lastAssistantId = remember(displayMessages) {
         displayMessages.lastOrNull { it.role == "assistant" }?.id
     }
+    // 那一节后面又接了别的话：原文不收，免得把后面的话一起藏掉
+    val askIsLast = remember(messages, todoCard) { messages.lastOrNull { it.role == "assistant" }?.let { todoKey(task, it) } == todoCard?.key }
 
     val scroll = key(task.id) { rememberLazyListState() }
     FollowLatest(scroll, displayMessages.lastOrNull()?.let { listOf(it.id, it.text.length, it.raws.sumOf(String::length), it.ran.size) })
@@ -709,7 +711,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                     msg = msg,
                     task = task,
                     // 卡片收着的时候，原文照样在对话里看得到
-                    foldTodo = showTodoCard && todoCard?.key !in s.foldedCards && msg.id == lastAssistantId,
+                    foldTodo = showTodoCard && askIsLast && todoCard?.key !in s.foldedCards && msg.id == lastAssistantId,
                     onCopy = copyText,
                     onOpenShortId = { shortId ->
                         s.overview.tasks.find { it.id.startsWith(shortId) }?.let { s.openTask(it.id) }
@@ -840,6 +842,12 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     }
 
     val draft = s.drafts[task.id].orEmpty()
+    detail?.swap?.let { (from, to, auto) ->
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${prettyModel(from)} 的安全检查拦了一下，已自动换成 ${prettyModel(to)}${if (auto) "，这轮结束后自动换回" else ""}", Modifier.weight(1f), fontSize = 12.5.sp, lineHeight = 17.sp, color = AdeDim)
+            IconButton(onClick = { s.swapBack(task.id) }, enabled = s.online && !s.working) { Icon(Icons.Default.Refresh, "换回 ${prettyModel(from)}", Modifier.size(18.dp), tint = AdeDim) }
+        }
+    }
     ConversationComposer(s = s, task = task, detail = detail, draft = draft)
 }
 
@@ -988,7 +996,7 @@ private fun StatsView(s: MobileState) {
         }
         // 横轴：头、中、尾
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            val f = java.text.SimpleDateFormat(if (r == "today") "H点" else "M-d", java.util.Locale.CHINA)
+            val f = java.text.SimpleDateFormat(if (r == "today") "H点" else "M-d E", java.util.Locale.CHINA)
             listOf(0, rows.size / 2, rows.size - 1).distinct().forEach { Text(f.format(java.util.Date(rows[it].optLong(0))), fontSize = 11.sp, color = AdeDim) }
         }
     }
@@ -1022,7 +1030,7 @@ private fun StatsView(s: MobileState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PanelContent(s: MobileState, panel: Panel) {
-    val close = { s.panel = null }
+    val close = { if (panel == Panel.Ask) s.closeAsk() else s.panel = null }
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1070,6 +1078,8 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 Panel.Order -> "调整项目顺序"
                 Panel.Looks -> "外观"
                 Panel.Trash -> "回收站"
+                Panel.Ask -> "写成专业 prompt"
+                Panel.Subs -> "子代理"
                 Panel.Stats -> "用量统计"
                 Panel.Schedules -> "定时任务"
                 Panel.Diff -> s.diffPath.substringAfterLast('/')
@@ -1175,11 +1185,9 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         s.newPrompt, { s.newPrompt = it }, label = { Text(stringResource(R.string.task_description)) },
                         minLines = 4, maxLines = 8, modifier = Modifier.fillMaxWidth(), shape = AdeShape, enabled = !s.working
                     )
-                    var expert by remember { mutableStateOf(false) }
-                    TextButton({ expert = !expert }, enabled = !s.working) {
-                        Icon(painterResource(R.drawable.ic_expert), null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("帮我提问")
+                    TextButton({ s.toggleAsk("") }, enabled = !s.working && (s.online || s.askOn(""))) {
+                        Icon(painterResource(R.drawable.ic_expert), null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (s.askOn("")) "恢复原文" else "写成专业 prompt")
                     }
-                    if (expert) ExpertList(s.newPrompt) { expert = false; s.newPrompt = it }
                     Text(stringResource(R.string.task_permission), color = AdeDim, fontSize = 13.sp)
                     Button(
                         { p?.let { s.act("btn/create") { s.submit("create", it.id, s.newPrompt) } } },
@@ -1373,9 +1381,11 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 Panel.Order -> ProjectOrder(s)
                 Panel.Looks -> LooksPanel()
                 Panel.Trash -> TrashPanel(s)
+                Panel.Ask -> AskPanel(s)
                 Panel.Stats -> StatsView(s)
                 Panel.Schedules -> SchedulesPanel(s)
                 Panel.Diff -> DiffPanel(s)
+                Panel.Subs -> SubAgentsPanel(s)
                 Panel.TaskMenu -> {
                     val target = s.parent ?: return@Column
                     var name by remember(target.id) { mutableStateOf(target.title) }

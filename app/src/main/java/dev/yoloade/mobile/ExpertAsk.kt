@@ -1,55 +1,124 @@
 package dev.yoloade.mobile
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONObject
 
-/** 「帮我提问」：不熟悉的领域先用大白话写，点一种整理成懂行的问法。文字和电脑上的 app/ui/expert.js 一样 */
-internal class ExpertKind(val name: String, val sub: String, val ask: String)
+/** 「写成专业 prompt」：电脑上的模型看最近的对话和这次写的，指出哪里没说清，替你写成一段专业的 prompt，再给几个方向点选。写成的话和电脑上的 app/ui/expert.js 一样 */
+internal data class AskOpt(val see: String, val term: String)
+internal data class AskQ(val q: String, val look: Boolean, val opts: List<AskOpt>)
+internal data class AskHelp(val prompt: String, val ask: List<AskQ>, val goal: String = "", val issues: List<String> = emptyList())
+/** 选了「做成样例」 */
+internal const val ASK_LOOK = -1
+/** to：填回哪个输入框（任务 id，空的是新建任务）；not：给过、都没看上的方向 */
+internal data class AskSheet(val to: String, val text: String, val res: AskHelp? = null, val picks: Map<Int, Int> = emptyMap(), val not: List<String> = emptyList(), val err: String = "")
 
-internal val EXPERT = listOf(
-    ExpertKind("专家会怎么做", "给出 2～3 种专业做法和验收标准，你选了再动手", "先不要动手。我对这块不熟，上面说得可能不专业。请先以这个领域专家的角度回答：\n1. 我想要的是什么：用行业里的说法重新描述，每个术语用一句大白话解释。\n2. 专家通常怎么解决：给 2～3 种做法，说清区别、代价和适用情况，推荐一种。\n3. 怎么验收：列出能看到或能测量的标准。\n会影响做法的疑问一起问我。等我选了再开始。"),
-    ExpertKind("换成专业说法", "把大白话换成行业术语，你确认没理解错再做", "先不要动手。我不知道这些在行业里怎么说，请先帮我把话说准：\n1. 列出我说的每一点对应的专业术语，各用一句大白话解释，有几种可能的都列出来让我选。\n2. 用这些术语把我的要求重写成一段完整、准确的描述，我没说到但必须定下来的，给出建议值。\n等我确认没有理解错，再按这段描述做。"),
-    ExpertKind("先看样例再选", "做几个能直接看的样例，适合界面风格和动效", "我说不清想要的样子，看到了才知道。先不要改正式的代码：\n1. 做 3～4 个差别明显的样例，放在同一个本地网页里，能直接看、能操作，动效要能重复播放。\n2. 每个样例标上名字、行业里叫什么、适合什么情况，以及关键参数（颜色、字号、间距、时长、缓动曲线）。\n3. 说明你推荐哪个、为什么。\n我选定或说出想怎么调整后，再改到正式的代码里。"),
-    ExpertKind("先定验收标准", "先说好怎样才算做好，做完逐条核对", "先不要动手。我不知道怎样才算做好，请先定验收标准：\n1. 按行业里的通行要求，列出必须达到的几条，每条都要能看到或能测量，写明具体数值和检查方法。\n2. 标出哪些是必须的，哪些是锦上添花，常见的坑有哪些。\n等我确认后再做。做完逐条核对，给出实际结果，没达到的直接说明。")
-)
-internal const val EXPERT_BLANK = "（在这里用大白话写你想要的）"
+internal fun parseAsk(j: JSONObject): AskHelp? {
+    // 电脑还是旧版：只有 say
+    val prompt = j.optString("prompt").ifBlank { j.optString("say") }.trim().ifEmpty { return null }
+    val list = j.optJSONArray("ask")
+    val issues = j.optJSONArray("issues")?.let { l -> (0 until l.length()).map(l::optString).filter { it.isNotBlank() } }.orEmpty()
+    return AskHelp(prompt, (0 until (list?.length() ?: 0)).mapNotNull { i ->
+        val a = list!!.optJSONObject(i) ?: return@mapNotNull null
+        val o = a.optJSONArray("opts") ?: return@mapNotNull null
+        val opts = (0 until o.length()).mapNotNull { k -> o.optJSONObject(k)?.let { AskOpt(it.optString("see"), it.optString("term")) } }
+        if (opts.size < 2) null else AskQ(a.optString("q"), a.optBoolean("look"), opts)
+    }, if (j.isNull("goal")) "" else j.optString("goal").trim(), issues)
+}
 
-/** 已经整理过的：取回你原来写的那句（换一种问法、恢复都用它）；没整理过返回 null */
-internal fun expertRaw(text: String): String? =
-    EXPERT.firstOrNull { text.endsWith("\n\n" + it.ask) }?.let { text.removeSuffix("\n\n" + it.ask).let { r -> if (r == EXPERT_BLANK) "" else r } }
+/** 换进输入框的那段：写好的 prompt，点选的结果接在后面 */
+internal fun askText(res: AskHelp, picks: Map<Int, Int>): String {
+    val lines = mutableListOf<String>()
+    var left = false
+    res.ask.forEachIndexed { i, a ->
+        val p = picks[i]
+        val o = p?.let { a.opts.getOrNull(it) }
+        when {
+            o != null -> lines += "- ${a.q}：${o.term}（${o.see}）"
+            p == ASK_LOOK -> lines += "- ${a.q}：还没定，先把这几种各做一个能直接看的小样例，放在一个本地网页里让我选，选好再改正式的内容：${a.opts.joinToString("；") { it.term }}"
+            else -> left = true
+        }
+    }
+    if (left) lines += "- 其他没提到的，你按最合适的定，开头用一句话告诉我怎么定的。"
+    return listOf(res.prompt, lines.joinToString("\n")).filter { it.isNotEmpty() }.joinToString("\n\n")
+}
 
-internal fun expertText(kind: ExpertKind, text: String): String =
-    (expertRaw(text) ?: text).trim().ifEmpty { EXPERT_BLANK } + "\n\n" + kind.ask
-
-/** 四种问法；整理过的多一行「恢复我原来写的」 */
 @Composable
-internal fun ExpertList(text: String, modifier: Modifier = Modifier, onText: (String) -> Unit) {
-    Column(modifier.fillMaxWidth()) {
-        Text("先用大白话写下来，再选一种问法，发送前可以修改", Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = AdeDim, fontSize = 12.5.sp)
-        EXPERT.forEach { k ->
-            Column(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable { onText(expertText(k, text)) }.padding(horizontal = 8.dp, vertical = 7.dp)
-            ) {
-                Text(k.name, color = AdeText, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-                Text(k.sub, color = AdeDim, fontSize = 12.5.sp)
+internal fun AskPanel(s: MobileState) {
+    val a = s.asking ?: return
+    val res = a.res
+    when {
+        a.err.isNotEmpty() -> Column {
+            Text(a.err, fontSize = 14.sp, color = AdeAmber)
+            TextButton({ s.loadAsk() }) { Text("重试") }
+        }
+        res == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("在看最近的对话，写成专业的 prompt…", fontSize = 14.sp, color = AdeDim)
+        }
+        else -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (res.goal.isNotEmpty()) AskPart("你要办的事") { Text(res.goal, fontSize = 14.sp, lineHeight = 21.sp, color = AdeText) }
+            if (res.issues.isNotEmpty()) AskPart("原来写的问题") { res.issues.forEach { Text("· $it", fontSize = 14.sp, lineHeight = 21.sp, color = AdeDim) } }
+            Surface(shape = AdeShape, color = AdeCard, border = BorderStroke(1.dp, AdeDim.copy(alpha = 0.3f)), modifier = Modifier.fillMaxWidth()) {
+                SelectionContainer { Text(res.prompt, Modifier.padding(horizontal = 14.dp, vertical = 11.dp), fontSize = 14.sp, lineHeight = 22.sp, color = AdeText) }
+            }
+            res.ask.forEachIndexed { i, q ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(q.q, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = AdeText)
+                    q.opts.forEachIndexed { k, o -> AskRow(o.see, o.term, a.picks[i] == k) { s.pickAsk(i, k) } }
+                    if (q.look) AskRow("看了才知道", "每种做一个小样例给我选", a.picks[i] == ASK_LOOK) { s.pickAsk(i, ASK_LOOK) }
+                }
+            }
+            Text(if (res.ask.isEmpty()) "填进去以后还能改，再点一下图标恢复原文" else "不选的由 AI 按最合适的定", fontSize = 12.5.sp, color = AdeDim)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton({ s.otherAsk() }) { Text(if (res.ask.isNotEmpty()) "换一批" else "重写") }
+                Button({ s.useAsk() }, Modifier.weight(1f).height(48.dp), shape = AdeShape) { Text("填进输入框") }
             }
         }
-        expertRaw(text)?.let { raw ->
-            Text(
-                "恢复我原来写的", color = AdeBlue, fontSize = 14.sp,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onText(raw) }.padding(horizontal = 8.dp, vertical = 12.dp)
-            )
+    }
+}
+
+@Composable
+private fun AskPart(title: String, body: @Composable () -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Text(title, fontSize = 12.5.sp, color = AdeDim)
+    body()
+}
+
+@Composable
+private fun AskRow(see: String, term: String, on: Boolean, pick: () -> Unit) {
+    Surface(
+        onClick = pick, shape = AdeShape, color = if (on) AdeWash else AdeCard,
+        border = BorderStroke(if (on) 1.5.dp else 1.dp, if (on) AdeBlue else AdeDim.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth().semantics { role = Role.RadioButton; selected = on }
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+            Text(see, fontSize = 14.sp, lineHeight = 20.sp, color = AdeText)
+            Text(term, fontSize = 12.5.sp, lineHeight = 18.sp, color = AdeDim)
         }
     }
 }

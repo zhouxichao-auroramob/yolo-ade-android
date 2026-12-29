@@ -51,7 +51,7 @@ private val CHOOSE_TWO_RE = Regex(
     RegexOption.IGNORE_CASE
 )
 private val NOTICE_RE = Regex(
-    "无需(你)?(操作|处理|回复|动手)(?![^，。；,;]{0,6}(数据库|代码|配置|文件))|不用(你)?(操作|处理|管|回复|回(?![滚退]))|不需要你(操作|处理|做|回)|只是(提醒|告知|说一声)|仅供参考|\\bFYI\\b|no action (is )?(needed|required)",
+    "(不用|无需|不需要)(你)?(再)?做什么|不用再做|无需(你)?(操作|处理|回复|动手)(?![^，。；,;]{0,6}(数据库|代码|配置|文件))|不用(你)?(操作|处理|管|回复|回(?![滚退]))|不需要你(操作|处理|做|回)|只是(提醒|告知|说一声)|仅供参考|\\bFYI\\b|no action (is )?(needed|required)",
     RegexOption.IGNORE_CASE
 )
 private val ASK_RE = Regex(
@@ -261,7 +261,14 @@ fun replyOpts(text: String): List<String>? {
     return qs.ifEmpty { null }
 }
 
+/** 整条就一句「没有」「目前没有要你做的事」（和电脑上 app.js 的 NONE_RE 一样） */
+private val NONE_RE = Regex(
+    "^[\\s\\d.、)）*-]*(目前|现在|暂时|这次|今天)?[都，]?((没有|没什么|没|暂无|无)(了|事了?|事情|(需要|要)你(做|处理|定)的事?)?|none|nothing( right now| for now| needed)?)[\\s。.！!*]*$",
+    RegexOption.IGNORE_CASE
+)
+
 fun isNotice(text: String): Boolean {
+    if (NONE_RE.matches(text)) return true
     if (!NOTICE_RE.containsMatchIn(text)) return false
     return !ASK_RE.containsMatchIn(text.replace(NOTICE_RE, ""))
 }
@@ -354,8 +361,9 @@ fun earlierQs(text: String, messages: List<Line>): EarlierQuestions? {
         else -> 0
     }
     if (n < 2) return null
-    for (i in (messages.size - 2) downTo 0) {
-        val m = messages[i]
+    // 从正在问的那条往前找（它后面可能还有别的话）
+    val now = openAsk(messages)
+    for (m in (if (now != null) messages.takeWhile { it !== now } else messages.dropLast(1)).asReversed()) {
         if (m.role != "assistant") continue
         val b = todoOf(m.text) ?: continue
         val its = todoItems(b)
@@ -426,39 +434,51 @@ private fun naturalCompare(a: String, b: String): Int {
     return a.compareTo(b)
 }
 
+/** ADE 自己塞的（子任务 / 交叉评审交回来、重启提示），不是你说的话 */
+internal fun isAdeNote(x: Line) = (x.role != "user" && x.role != "assistant") || (x.role == "user" && ADE_NOTE_RE.containsMatchIn(x.text))
+private val ADE_NOTE_RE = Regex("^\\s*(\\[ADE · |（ADE )")
+
+/** 卡片的编号：是哪条回复问的 */
+internal fun todoKey(task: Task, m: Line) = "${task.id.take(8)}:${m.at}:${m.text.length}"
+
+/**
+ * 你还没回的那次提问：从你最后说的话往后，最新一条在问你的回复。它后来又说了别的（后台命令跑完、别人交回来了、接着干活）
+ * 不算你回了；后来换成了能点的组件，就在组件里答（和电脑端 openAsk 一样）
+ */
+internal fun openAsk(messages: List<Line>): Line? {
+    for (m in messages.asReversed()) {
+        if (isAdeNote(m)) continue
+        if (m.role == "user") return null
+        val text = withoutAde(m.text) // 组件自己带发送，不进「要你处理的」
+        if (todoOf(text) != null || asksPick(text) && choicesOf(text) != null) return m
+        if (m.ade.any { it.asking && it.sent == null }) return null
+    }
+    return null
+}
+
 fun extractTodoCard(
     task: Task,
     messages: List<Line>,
     hiddenKeys: Collection<String>,
     sending: Boolean
 ): TodoCardModel? {
-    // 它最后一条话后面只跟着 ADE 自己塞的（子任务 / 交叉评审交回来、重启提示）不算你回了；它因为这些又干起活来也不收（对齐 Mac）
     if (task.parent.isNotEmpty() || sending) return null
-    val adeNote = { x: Line -> (x.role != "user" && x.role != "assistant") || (x.role == "user" && Regex("^\\s*(\\[ADE · |（ADE )").containsMatchIn(x.text)) }
-    var end = messages.lastIndex
-    while (end >= 0 && adeNote(messages[end])) end--
-    if (end < 0) return null
-    @Suppress("NAME_SHADOWING") val messages = messages.subList(0, end + 1)
-    val last = messages.last()
-    if (last.role != "assistant") return null
-    val key = "${task.id.take(8)}:${last.at}:${last.text.length}"
-    if (key in hiddenKeys) return null
+    val m = openAsk(messages) ?: return null
+    val key = todoKey(task, m)
+    return if (key in hiddenKeys) null else cardOf(key, withoutAde(m.text))
+}
 
-    // 合并末尾连续的 assistant 片段（与 Mac renderMsgs 保持一致）
-    val mergedText = buildString {
-        var idx = messages.lastIndex
-        while (idx > 0 && messages[idx - 1].role == "assistant") idx--
-        for (i in idx..messages.lastIndex) {
-            if (isNotEmpty()) append("\n\n")
-            append(withoutAde(messages[i].text)) // 组件自己带发送，不进「要你处理的」
-        }
-    }
-    val body = todoOf(mergedText)
+/** 最后一句问的是选哪个 */
+private fun asksPick(text: String): Boolean {
+    val lastLine = text.trim().split('\n').lastOrNull { it.isNotBlank() }.orEmpty()
+    return Regex("[?？]\\s*$").containsMatchIn(lastLine) && ASKS_PICK_RE.containsMatchIn(lastLine)
+}
+
+/** 说的是「不用你做」的不出卡片 */
+private fun cardOf(key: String, text: String): TodoCardModel? {
+    val body = todoOf(text)
     val items = body?.let(::todoItems).orEmpty()
-    val many = items.size >= 2
-    val lastLine = mergedText.trim().split('\n').lastOrNull { it.isNotBlank() }.orEmpty()
-    val asksPick = Regex("[?？]\\s*$").containsMatchIn(lastLine) && ASKS_PICK_RE.containsMatchIn(lastLine)
-    val opts = if (!many && (body != null || asksPick)) choicesOf(mergedText) else null
+    val opts = if (items.size < 2) choicesOf(text) else null
 
     if (opts != null) {
         return TodoCardModel.Choices(key, opts, body)

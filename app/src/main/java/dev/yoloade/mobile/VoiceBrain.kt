@@ -44,6 +44,11 @@ internal fun voiceOpen(s: String) = openEnd.containsMatchIn(VoiceText.key(s))
 
 /** 停下这么久模型还没答上来：不等了 */
 private const val GIVE_UP = 15_000L
+/** 边说边改：连着这么多次没答上来就不再试 */
+private const val FIX_TRIES = 3
+/** 不超过这么多字就整段给它改；更长的只给最后 FIX_TAIL 个字，前面改好的不再动 */
+private const val FIX_WHOLE = 200
+private const val FIX_TAIL = 80
 
 /** 发之前的圈转多久 */
 internal fun voiceRingMs(send: String): Long = when (send) { "countdown" -> 2500L; "slow" -> 3000L; else -> 5000L }
@@ -95,13 +100,55 @@ internal class VoiceBrain(
     private var fails = 0
     /** 最近一次判断：对应哪一版的字、发不发 */
     private var decided: Pair<Int, String>? = null
+    /** 边说边改：最近改好的那份（照哪段原文改的、改成什么）；清一次、去掉一截就作废 */
+    private var fixed: Pair<String, String>? = null
+    private var fixing = false
+    private var fixKey = ""
+    /** 电脑太旧、连着几次没答上来：不再边说边改，换回原来的读法 */
+    private var fixFails = 0
+    private val canFix get() = fixFails < FIX_TRIES
     private var pause: Job? = null
     private var armed: Job? = null
     private var ringEnd = 0L
 
     private fun shown(): String {
-        val c = clean ?: return said
+        val c = best() ?: return said
         return VoiceText.merge(said, c.first, c.second)
+    }
+    /** 整理好的和边说边改的，用管到最后面的那份；一样远的用整理好的 */
+    private fun best(): Pair<String, String>? {
+        val f = fixed; val c = clean
+        return if (f != null && VoiceText.key(f.first).length > VoiceText.key(c?.first.orEmpty()).length) f else c
+    }
+
+    /** 边说边改：一次改一整段，改完字又变了就接着改。跟电脑上 voice-core.js 的 fix 一样 */
+    private fun fix() {
+        val key = VoiceText.key(said)
+        if (fixing || ended || edited || !live || !canFix || key.length < 2 || key == fixKey) return
+        fixing = true; fixKey = key
+        val basis = said; val snapSkip = skip
+        // 说得太长了只给后面那截，前面改好的不再动
+        val base = if (key.length > FIX_WHOLE) best()?.takeIf { VoiceText.key(it.first).length <= key.length - FIX_TAIL && VoiceText.fits(basis, it.first) } else null
+        val from = base?.let { VoiceText.at(basis, VoiceText.key(it.first).length) } ?: 0
+        val done = base?.second.orEmpty()
+        val now = shown()
+        scope.launch {
+            val r = s.live(JSONObject().put("done", done).put("text", basis.substring(from).dropWhile { !it.isLetterOrDigit() }).put("shown", if (now.startsWith(done)) now.substring(done.length) else "").put("dictated", basis))
+            fixing = false
+            if (ended || edited || snapSkip != skip) return@launch
+            val text = (r as? JSONObject)?.optString("text").orEmpty()
+            // 还没起好、正忙：过一会儿再来，不算没答上来
+            if (r == "wait") { delay(500); fixKey = ""; fix(); return@launch }
+            // null：电脑太旧，不再试
+            fixFails = if (r == null) FIX_TRIES else if (text.isNotEmpty() || r == "clear") 0 else fixFails + 1
+            if (r == "clear" && VoiceText.key(said) == key) { log("说了都擦掉"); disarm(); pause?.cancel(); act(JSONObject().put("do", "clear")); return@launch }
+            if (text.isNotEmpty() && live && VoiceText.fits(said, basis) && VoiceText.key(clean?.first.orEmpty()).length < key.length) { 
+                val head = basis.substring(0, from); val gap = basis.substring(from).takeWhile { !it.isLetterOrDigit() }
+                fixed = basis to if (from == 0) text else VoiceText.merge(head + gap + text, head, done)
+                write()
+            }
+            fix()
+        }
     }
 
     init {
@@ -149,8 +196,9 @@ internal class VoiceBrain(
         onWords()
         disarm()
         write()
-        // 一直说着没停：每多说十几个字就整理一次，边说边纠错
-        if (!busy && VoiceText.key(said).length - readLen >= 14) read("speaking")
+        fix()
+        // 电脑还不会边说边改：一直说着没停，每多说十几个字整理一次
+        if (!canFix && !busy && VoiceText.key(said).length - readLen >= 14) read("speaking")
         // 0.6 秒没新字：读一次
         pause?.cancel()
         pause = scope.launch {
@@ -257,7 +305,7 @@ internal class VoiceBrain(
     private fun ctx(trigger: String): JSONObject = s.about()
         .put("before", before).put("after", "")
         .put("timeline", timeline())
-        .put("prev_clean", clean?.second.orEmpty())
+        .put("prev_clean", best()?.second.orEmpty())
         .put("dictated", said)
         .put("trigger", trigger)
 
@@ -372,7 +420,7 @@ internal class VoiceBrain(
         val id = a.optString("id")
         when (a.optString("do")) {
             "interrupt" -> { s.interrupt(); s.notice = "打断了" }
-            "clear" -> { skip += VoiceText.key(said).length; said = ""; decided = null; clean = null; consumed = 0; lines.clear(); rev++; write(); s.notice = "清掉了" }
+            "clear" -> { skip += VoiceText.key(said).length; said = ""; decided = null; clean = null; fixed = null; fixKey = ""; consumed = 0; lines.clear(); rev++; write(); s.notice = "清掉了" }
             "undo" -> clean?.let { (_, t) ->
                 val parts = t.split(Regex("(?<=[。？！?!])")).filter { it.isNotBlank() }
                 clean = said to parts.dropLast(1).joinToString(""); write()
@@ -405,6 +453,8 @@ internal interface VoiceDesk {
     fun askWho(to: JSONArray?)
     fun about(): JSONObject
     suspend fun read(text: String, ctx: JSONObject): JSONObject?
+    /** 边说边改一次；null 是电脑还不会 */
+    suspend fun live(x: JSONObject): Any? = null
     fun ring(ms: Long, stop: () -> Unit)
     fun unring()
     fun send(text: String)
@@ -454,6 +504,7 @@ internal class PhoneDesk(
             .put("capabilities", caps)
     }
     override suspend fun read(text: String, ctx: JSONObject) = s.readVoice(tid, text, ctx)
+    override suspend fun live(x: JSONObject) = s.liveVoice(tid, x)
     override fun ring(ms: Long, stop: () -> Unit) { s.autoSendMs = ms; s.autoSend = tid to System.currentTimeMillis(); s.autoSendCancel = stop }
     override fun unring() { if (s.autoSend?.first == tid) s.autoSend = null }
     override fun send(text: String) = s.submit("send", tid, text)

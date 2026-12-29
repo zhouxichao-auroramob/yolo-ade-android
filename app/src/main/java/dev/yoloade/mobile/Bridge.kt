@@ -69,8 +69,8 @@ data class Task(
     val reportKind: String = "",
     /** 置顶的时间（毫秒），0 是没置顶 */
     val pinned: Long = 0L,
-    /** CLI 自己开的子代理：(名字, 在不在跑) */
-    val subs: List<Pair<String, Boolean>> = emptyList(),
+    /** CLI 自己开的子代理 */
+    val subs: List<SubAgent> = emptyList(),
     /** 状态的具体说法（接待：正在处理谁的消息 / 在等消息），没有就按状态写 */
     val note: String = "",
     /** 现在在做什么 / 做完了是什么结果，电脑上的小模型写的一句 */
@@ -179,10 +179,14 @@ data class LiveProgress(
     val problemKind: String
 )
 
+data class ModelSwap(val from: String, val to: String, val auto: Boolean)
+
 data class Detail(
     val messages: List<Line>,
     val menu: Boolean,
     val context: ContextUsage? = null,
+    /** Claude Code 自己换了型号还没换回来：auto 是这轮停下来电脑会自动换回 */
+    val swap: ModelSwap? = null,
     val activity: ActivityInfo? = null,
     val perm: String = "",
     /** Claude 的 Ultracode 开着没；别家、电脑版本旧时是空 */
@@ -677,7 +681,7 @@ class Bridge(private val context: Context) {
                 jobCmds = jobCmds,
                 reportKind = reportKind,
                 pinned = row.optLong("pinned", 0L),
-                subs = row.optJSONArray("subs")?.items { x -> x.string("name") to x.optBoolean("running", false) }.orEmpty(),
+                subs = row.optJSONArray("subs")?.items { x -> SubAgent(x.string("id"), x.string("name"), x.optBoolean("running", false)) }.orEmpty(),
                 note = row.string("note"),
                 doing = row.string("doing")
             )
@@ -744,6 +748,7 @@ class Bridge(private val context: Context) {
             val w = it.optLong("window", 0L)
             if (w > 0L) ContextUsage(it.optLong("used", 0L), w) else null
         }
+        val swap = data.optJSONObject("swap")?.let { ModelSwap(it.string("from"), it.string("to"), it.optBoolean("auto", false)) }?.takeIf { it.from.isNotBlank() && it.to.isNotBlank() }
         val act = data.optJSONObject("activity")?.let {
             val doing = it.string("doing")
             val said = it.string("said")
@@ -805,6 +810,7 @@ class Bridge(private val context: Context) {
             messages = messages,
             menu = data.optBoolean("menu", false),
             context = ctx,
+            swap = swap,
             activity = act,
             perm = data.string("perm"),
             ultra = if (data.isNull("ultra")) null else data.optBoolean("ultra"),

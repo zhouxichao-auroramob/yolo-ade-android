@@ -99,7 +99,6 @@ fun carryTodo(old: TodoDraft, key: String, at: Long, items: List<TodoItem>, mess
 object TodoDrafts {
     private val byTask = mutableMapOf<String, TodoDraft>()
 
-    private fun isAdeNote(x: Line) = (x.role != "user" && x.role != "assistant") || (x.role == "user" && Regex("^\\s*(\\[ADE · |（ADE )").containsMatchIn(x.text))
     private fun replied(d: TodoDraft, messages: List<Line>) = messages.any { it.role == "user" && !isAdeNote(it) && it.at > d.at }
 
     fun open(model: TodoCardModel.Form, messages: List<Line>): TodoDraft {

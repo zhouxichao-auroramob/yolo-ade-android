@@ -24,6 +24,9 @@ class VoiceBrainTest {
         var asked = 0; val sent = mutableListOf<String>(); var ringing = false; var stopRing: () -> Unit = {}
         val ends = mutableListOf<Boolean>()
         override suspend fun read(text: String, ctx: JSONObject): JSONObject? { asked++; return answer(ctx.getString("dictated")) }
+        /** 边说边改：默认当电脑还是旧版 */
+        var fixer: (JSONObject) -> Any? = { null }
+        override suspend fun live(x: JSONObject): Any? { delay(100); return fixer(x) }
         override fun ring(ms: Long, stop: () -> Unit) { ringing = true; stopRing = stop }
         override fun unring() { ringing = false }
         override fun send(text: String) { sent.add(text); draft = "" }
@@ -71,6 +74,18 @@ class VoiceBrainTest {
             { // 说了先别发：留着，继续听
                 val p = Phone { ok("看一下昨天的留存", "hold") }
                 run(p) { b -> b.onLive("看一下昨天的留存先别发"); delay(5000); assertEquals(0, p.sent.size); assertEquals("看一下昨天的留存", p.draft); assertEquals(0, p.ends.size) }
+            },
+            { // 边说边改：还在说的时候字就改对了，不用等停下来
+                val p = Phone { awaitCancellation() }
+                p.fixer = { JSONObject().put("text", it.getString("text").replace("缓村", "缓存")) }
+                run(p) { b -> b.onLive("先放进缓村里"); delay(300); assertEquals("先放进缓存里", p.draft)
+                    b.onLive("先放进缓村里再清一次"); delay(300); assertEquals("先放进缓存里再清一次", p.draft) }
+            },
+            { // 说「都擦掉」：马上清空，不等停下来判断，也不发
+                val p = Phone { awaitCancellation() }
+                p.fixer = { if (it.getString("text").endsWith("都擦掉")) "clear" else JSONObject().put("text", it.getString("text")) }
+                run(p) { b -> b.onLive("改一下登录页"); delay(300); b.onLive("改一下登录页都擦掉"); delay(400); assertEquals("", p.draft); assertEquals(0, p.sent.size)
+                    b.onLive("改一下登录页都擦掉看看首页"); delay(300); assertEquals("看看首页", p.draft) }
             },
             { // 点了倒计时：不发，字留着，接着听
                 val p = Phone { ok(it) }

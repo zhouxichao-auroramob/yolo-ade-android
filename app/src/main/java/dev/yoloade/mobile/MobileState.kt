@@ -20,7 +20,7 @@ enum class Panel {
     Tasks, Tags, EditTags, New, Help, Disconnect,
     Perm, Translate, Target, Stash, Context, Away,
     ModelPicker, CrossReview, Usage, Terminal, TaskMenu, FileView,
-    Handoff, NewProject, CliVersions, Order, Looks, Trash, Stats, Schedules, Diff
+    Handoff, NewProject, CliVersions, Order, Looks, Trash, Stats, Schedules, Diff, Subs, Ask
 }
 
 enum class ModelPickerMode { Task, Kid, ReviewSpec, CrossReview, Reception }
@@ -723,6 +723,13 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         catch (e: Exception) { if (reception?.first != id) notice = e.message ?: "没取到接待的内容" }
     }
 
+    /** 看过了这个会话：消息渠道那边的未读数跟着减；没标成不要紧 */
+    suspend fun receptionRead(id: String, message: String) {
+        try { ask(org.json.JSONObject().put("action", "reception_read").put("id", id).put("target", message)) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) {}
+    }
+
     /** 能发消息的是哪台：连着的那台没装消息桥，就借你另一台电脑发（话还在这个任务里，电脑不换） */
     private var peopleDevice: String? = null
     private suspend fun askPeople(q: String): org.json.JSONArray? {
@@ -942,6 +949,45 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     /** 回收站：删掉的任务；null 是还在读 */
     internal var trash by mutableStateOf<List<Trashed>?>(null)
     var trashErr by mutableStateOf("")
+    // ---- 写成专业 prompt ----
+    internal var asking by mutableStateOf<AskSheet?>(null)
+    /** 哪个输入框 → 原文、换上去的 */
+    private val askSwap = mutableStateMapOf<String, Pair<String, String>>()
+    private var askJob: kotlinx.coroutines.Job? = null
+    private fun askBox(to: String) = if (to.isEmpty()) newPrompt else drafts[to].orEmpty()
+    private fun setAskBox(to: String, v: String) { if (to.isEmpty()) newPrompt = v else drafts[to] = v }
+    fun askOn(to: String) = askSwap[to]?.second == askBox(to)
+    fun toggleAsk(to: String) {
+        val cur = askBox(to); val last = askSwap.remove(to)
+        if (last?.second == cur) { setAskBox(to, last.first); return }
+        // 任务里空着也行：按最近聊的写
+        if (cur.isBlank() && to.isEmpty()) { notice = "先写一句你想要的，再点这里"; return }
+        asking = AskSheet(to, cur.trim()); panel = Panel.Ask; loadAsk()
+    }
+    fun loadAsk() {
+        val a = asking ?: return
+        asking = a.copy(res = null, picks = emptyMap(), err = "")
+        askJob?.cancel()
+        askJob = viewModelScope.launch {
+            val body = org.json.JSONObject().put("action", "ask_help").put("id", a.to).put("text", a.text).put("not", org.json.JSONArray(a.not))
+            val next = try { parseAsk(bridge.ask(device, body, 60_000))?.let { asking?.copy(res = it) } ?: asking?.copy(err = "没答上来，再试一次") }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { asking?.copy(err = if (e.message == "不支持的操作") "电脑上的 ADE 要先更新，才能用这个" else e.message ?: "没答上来，再试一次") }
+            if (asking?.to == a.to) asking = next
+        }
+    }
+    fun pickAsk(i: Int, k: Int) { asking = asking?.let { it.copy(picks = if (it.picks[i] == k) it.picks - i else it.picks + (i to k)) } }
+    fun otherAsk() {
+        val a = asking ?: return
+        asking = a.copy(not = (a.not + a.res?.ask.orEmpty().flatMap { q -> q.opts.map { it.term } }).takeLast(24)); loadAsk()
+    }
+    fun useAsk() {
+        val a = asking ?: return; val now = askText(a.res ?: return, a.picks)
+        askSwap[a.to] = askBox(a.to) to now; setAskBox(a.to, now); closeAsk()
+    }
+    /** 从新建任务来的，回到新建任务 */
+    fun closeAsk() { askJob?.cancel(); panel = if (asking?.to == "") Panel.New else null; asking = null }
+
     fun openTrash() {
         trash = null; trashErr = ""; panel = Panel.Trash
         val dev = device
@@ -979,6 +1025,37 @@ class MobileState(app: Application) : AndroidViewModel(app) {
                 val l = Looks.now
                 FileContent(name, r.optString("kind"), if (action == "habits_page") inLook(r.optString("text"), l) else r.optString("text"))
             } catch (e: Exception) { FileContent(name, "error", e.message ?: "打不开") }
+        }
+    }
+
+    // 正在看的子代理：哪个任务的、哪一个
+    var subTask by mutableStateOf("")
+    var subId by mutableStateOf("")
+    val subDrafts = androidx.compose.runtime.mutableStateMapOf<String, String>()
+
+    fun openSubs(task: Task) {
+        // 老版本电脑不给编号，点开也取不到内容
+        if (task.subs.any { it.id.isEmpty() }) { notice = "更新电脑上的 ADE 后才能查看子代理"; return }
+        subTask = task.id; subId = (task.subs.firstOrNull { it.running } ?: task.subs.first()).id; panel = Panel.Subs
+    }
+
+    suspend fun subLines(task: String, sub: String): List<Line> =
+        ask(org.json.JSONObject().put("action", "subagent").put("id", task).put("path", sub)).optJSONArray("messages")
+            ?.let { l -> (0 until l.length()).map { l.getJSONObject(it) } }.orEmpty()
+            .map { Line(it.optString("role"), it.optString("text"), it.optLong("at")) }
+
+    fun subTell(task: String, x: SubAgent, text: String) = act("sub/say") {
+        launchAction {
+            bridge.write(device, "send", task, subSay(x, text), UUID.randomUUID())
+            if (subDrafts[x.id] == text) subDrafts.remove(x.id)
+            notice = "已交给主代理转过去"
+        }
+    }
+
+    fun subHalt(task: String, x: SubAgent) = act("sub/stop") {
+        launchAction {
+            bridge.write(device, "send", task, subStop(x), UUID.randomUUID())
+            notice = "已经让主代理去停了"
         }
     }
 
@@ -1123,6 +1200,12 @@ class MobileState(app: Application) : AndroidViewModel(app) {
             panel = null
             notice = "已更新模型设置"
         }
+    }
+
+    /** 换回自己选的型号（安全检查拦下来以后，Claude Code 会自己换成别的） */
+    fun swapBack(id: String) {
+        if (working || !online) return
+        launchAction { notice = bridge.ask(device, writeBody("model_swap_back", id), 40_000).optString("note") }
     }
 
     /** 接待回消息用的模型；null 是改回跟主任务 */
@@ -1308,6 +1391,11 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         firstGood(order, 5_000) { d -> (bridge.ask(d, body, 12_000).optJSONObject("res") ?: error("没答上来")).also { readDevice = d } }
     }.getOrNull()
     private var readDevice: String? = null
+
+    /** 说着话：把听到的改对错字。返回电脑上 hearfix 的答复（{text} / "clear" / "wait" / "fail"）；电脑太旧是 null */
+    suspend fun liveVoice(id: String, x: org.json.JSONObject): Any? = runCatching {
+        bridge.ask(readDevice ?: device, x.put("action", "voice_live").put("id", id), 5_000).opt("res")
+    }.getOrElse { if (it is CancellationException) throw it; if (it is Rejected && it.message == "不支持的操作") null else "fail" }
 
     /** 按下麦克风：让电脑先把改错字的模型起好（第一句要等它起来） */
     fun warmVoice(id: String) {

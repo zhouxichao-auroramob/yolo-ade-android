@@ -118,10 +118,10 @@ private fun Foot(pen: Pen, sent: AdeSent?) {
         if (sent != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = AdeGreen)
             Text("已发送", fontSize = 13.sp, color = AdeGreen)
-            Text(sent.text.replace('\n', ' '), Modifier.weight(1f), fontSize = 12.5.sp, color = AdeDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.weight(1f))
             if (b.send.isNotEmpty()) Tool("改一下再发", painterResource(R.drawable.ic_edit)) { st.again(b) }
         } else if (pen.over) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("已经接着往下聊了，这里不用再选", Modifier.weight(1f), fontSize = 12.5.sp, color = AdeDim)
+            Text(if (b.newer) "下面有更新的一份，在那边选" else "已经接着往下聊了，这里不用再选", Modifier.weight(1f), fontSize = 12.5.sp, color = AdeDim)
             Tool("重新选择", painterResource(R.drawable.ic_edit)) { st.again(b) }
         } else {
             val text = adeFill(b, st, b.send)
@@ -206,9 +206,13 @@ private fun PartView(pen: Pen, p: AdePart) {
 }
 
 // ---------- 要你操作的 ----------
-/** 圆的单选、方的多选 */
+/** 圆的单选、方的多选；答过了只在选中的前面打个勾 */
 @Composable
-private fun Mark(on: Boolean, round: Boolean) {
+private fun Mark(on: Boolean, round: Boolean, open: Boolean) {
+    if (!open) {
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { if (on) Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = AdeGreen) }
+        return
+    }
     val shape = if (round) CircleShape else RoundedCornerShape(5.dp)
     Box(Modifier.size(20.dp).clip(shape).background(if (on) AdeBlue else Color.Transparent).border(1.5.dp, if (on) AdeBlue else AdeWeak, shape), contentAlignment = Alignment.Center) {
         if (on && round) Box(Modifier.size(8.dp).background(AdeOnBlue, CircleShape))
@@ -220,7 +224,7 @@ private fun Mark(on: Boolean, round: Boolean) {
 private fun PickView(pen: Pen, p: AdePart) {
     val on = pen.st.pick[p.id].orEmpty()
     val all = on.size == p.items.size
-    Head(pen, p, if (p.one || p.items.size < 4) null else ({
+    Head(pen, p, if (!pen.open || p.one || p.items.size < 4) null else ({
         Text(if (all) "全不选" else "全选", Modifier.clip(SMALL).clickable(pen.open) { pen.edit { pen.st.pick[p.id] = if (all) emptyList() else p.items.indices.toList() } }.padding(horizontal = 8.dp, vertical = 6.dp), fontSize = 13.sp, color = AdeBlue)
     }))
     Column {
@@ -231,8 +235,8 @@ private fun PickView(pen: Pen, p: AdePart) {
                     .semantics { selected = sel }.heightIn(min = 44.dp).padding(vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                Mark(sel, p.one)
-                Column(Modifier.weight(1f)) {
+                Mark(sel, p.one, pen.open)
+                Column(Modifier.weight(1f).alpha(if (pen.open || sel) 1f else 0.5f)) {
                     Line(pen, x.label)
                     if (x.note.isNotEmpty()) Line(pen, x.note, 12.5f, AdeDim)
                 }
@@ -248,12 +252,12 @@ private fun CompareView(pen: Pen, p: AdePart) {
     p.items.forEachIndexed { i, x ->
         val sel = i in on
         Column(
-            Modifier.fillMaxWidth().clip(BOX).background(if (sel) AdeWash else Color.Transparent).border(1.dp, if (sel) AdeBlue else AdeWeak.copy(alpha = 0.6f), BOX)
+            Modifier.fillMaxWidth().alpha(if (pen.open || sel) 1f else 0.5f).clip(BOX).background(if (!sel) Color.Transparent else if (pen.open) AdeWash else AdeCard).border(1.dp, if (sel && pen.open) AdeBlue else AdeWeak.copy(alpha = 0.6f), BOX)
                 .clickable(pen.open, role = Role.RadioButton) { pen.edit { pen.st.pick[p.id] = listOf(i) } }.semantics { selected = sel }.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Mark(sel, true)
+                Mark(sel, true, pen.open)
                 Line(pen, x.label, 14.5f, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
                 if (x.on) Text("推荐", Modifier.background(AdeGreen.copy(alpha = 0.18f), RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 11.5.sp, color = AdeGreen)
             }
@@ -272,9 +276,9 @@ private fun CompareView(pen: Pen, p: AdePart) {
 private fun ReviewView(pen: Pen, p: AdePart) {
     val l = pen.st.review[p.id].orEmpty()
     fun put(i: Int, v: Pair<String, String>) = pen.edit { pen.st.review[p.id] = l.toMutableList().also { it[i] = v } }
-    Head(pen, p) {
+    Head(pen, p, if (!pen.open) null else ({
         Text("全部同意", Modifier.clip(SMALL).clickable(pen.open) { pen.edit { pen.st.review[p.id] = l.map { (if (it.first.isEmpty()) "y" else it.first) to it.second } } }.padding(horizontal = 8.dp, vertical = 6.dp), fontSize = 13.sp, color = AdeBlue)
-    }
+    }))
     p.items.forEachIndexed { i, x ->
         val (v, note) = l.getOrElse(i) { "" to "" }
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -283,11 +287,11 @@ private fun ReviewView(pen: Pen, p: AdePart) {
                     Line(pen, x.label)
                     if (x.note.isNotEmpty()) Line(pen, x.note, 12.5f, AdeDim)
                 }
-                Tool("同意", Icons.Default.Check, pen.open, tint = if (v == "y") AdeGreen else AdeDim, back = if (v == "y") AdeGreen.copy(alpha = 0.18f) else Color.Transparent) { put(i, (if (v == "y") "" else "y") to note) }
-                Tool("不同意", Icons.Default.Close, pen.open, tint = if (v == "n") AdeRed else AdeDim, back = if (v == "n") AdeRed.copy(alpha = 0.18f) else Color.Transparent) { put(i, (if (v == "n") "" else "n") to note) }
+                if (pen.open || v == "y") Tool("同意", Icons.Default.Check, pen.open, tint = if (v == "y") AdeGreen else AdeDim, back = if (v == "y") AdeGreen.copy(alpha = 0.18f) else Color.Transparent) { put(i, (if (v == "y") "" else "y") to note) }
+                if (pen.open || v == "n") Tool("不同意", Icons.Default.Close, pen.open, tint = if (v == "n") AdeRed else AdeDim, back = if (v == "n") AdeRed.copy(alpha = 0.18f) else Color.Transparent) { put(i, (if (v == "n") "" else "n") to note) }
             }
             // 选了才给写意见的地方，屏幕小不占位置
-            if (v.isNotEmpty()) Input(note, "写一句意见（可不写）", enabled = pen.open) { put(i, v to it) }
+            if (!pen.open) { if (note.isNotEmpty()) Text(note, fontSize = 13.5.sp, color = AdeDim) } else if (v.isNotEmpty()) Input(note, "写一句意见（可不写）", enabled = pen.open) { put(i, v to it) }
         }
     }
 }
@@ -306,8 +310,8 @@ private fun RankView(pen: Pen, p: AdePart) {
                     Line(pen, x.label)
                     if (x.note.isNotEmpty()) Line(pen, x.note, 12.5f, AdeDim)
                 }
-                Tool("上移", Icons.Default.KeyboardArrowUp, enabled = pen.open && n > 0) { move(n, -1) }
-                Tool("下移", Icons.Default.KeyboardArrowDown, enabled = pen.open && n < l.lastIndex) { move(n, 1) }
+                if (pen.open) Tool("上移", Icons.Default.KeyboardArrowUp, enabled = n > 0) { move(n, -1) }
+                if (pen.open) Tool("下移", Icons.Default.KeyboardArrowDown, enabled = n < l.lastIndex) { move(n, 1) }
             }
         }
     }
@@ -334,7 +338,7 @@ private fun Input(v: String, hint: String, modifier: Modifier = Modifier.fillMax
 @Composable
 private fun FormView(pen: Pen, p: AdePart) {
     val form = pen.st.form
-    Head(pen, p, if (p.fields.all { it.kind == "text" || it.kind == "long" }) null else ({
+    Head(pen, p, if (!pen.open || p.fields.all { it.kind == "text" || it.kind == "long" }) null else ({
         Tool("恢复默认值", Icons.Default.Refresh, pen.open) { pen.edit { p.fields.forEach { form[it.name] = it.def } } }
     }))
     val ctx = LocalContext.current
@@ -343,6 +347,21 @@ private fun FormView(pen: Pen, p: AdePart) {
             val v = form[f.name].orEmpty()
             fun set(x: String) = pen.edit { form[f.name] = x }
             val name = pen.b.t(f.name)
+            // 答过了：只写名字和选的值，不再摆滑杆、开关、输入框
+            if (!pen.open) {
+                val said = when {
+                    f.kind == "toggle" -> if (v == "on") "开" else "关"
+                    v.isEmpty() -> "—"
+                    f.kind == "choice" -> pen.b.t(v)
+                    f.unit.isNotEmpty() -> "$v ${pen.b.t(f.unit)}"
+                    else -> v
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Line(pen, f.name, color = AdeDim, modifier = Modifier.weight(0.4f))
+                    Text(said, Modifier.weight(0.6f), fontSize = 14.5.sp, color = AdeText)
+                }
+                return@forEach
+            }
             when (f.kind) {
                 "range" -> Column {
                     val at = v.toDoubleOrNull() ?: f.min
