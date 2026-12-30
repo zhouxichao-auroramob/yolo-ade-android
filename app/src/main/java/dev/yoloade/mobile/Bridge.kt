@@ -207,7 +207,9 @@ data class Detail(
     /** 你的话还没送到（终端起来又关了，电脑在重试）：对齐 Mac 的「还没送到 · 取回」 */
     val stuck: StuckSend? = null,
     /** 电脑猜的下一句（一轮做完才有） */
-    val suggest: String = ""
+    val suggest: String = "",
+    /** 同一件事提了几次还没说清：电脑告诉的专业叫法 */
+    val nudge: Nudge? = null
 ) {
     val lastAt get() = messages.lastOrNull()?.at ?: 0L
 }
@@ -827,7 +829,8 @@ class Bridge(private val context: Context) {
             compactAt = compactAt,
             terminalScreen = data.string("terminalScreen"),
             stuck = data.optJSONObject("stuck")?.let { StuckSend(it.string("text"), it.optInt("tries", 1), it.string("why"), it.optBoolean("hung")) },
-            suggest = data.string("suggest")
+            suggest = data.string("suggest"),
+            nudge = data.optJSONObject("nudge")?.let { Nudge(it.string("about"), it.optInt("times"), it.string("term"), it.optLong("at")) }?.takeIf { it.term.isNotBlank() }
         )
     }
 

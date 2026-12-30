@@ -957,12 +957,17 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     private fun askBox(to: String) = if (to.isEmpty()) newPrompt else drafts[to].orEmpty()
     private fun setAskBox(to: String, v: String) { if (to.isEmpty()) newPrompt = v else drafts[to] = v }
     fun askOn(to: String) = askSwap[to]?.second == askBox(to)
+    /** 任务 → 点过的是哪次提醒；你又说了新的、还没说清才再提醒 */
+    private val nudgeSeen = mutableStateMapOf<String, Long>()
+    internal fun nudgeOf(id: String): Nudge? = detail?.nudge?.takeIf { it.at != nudgeSeen[id] }
     fun toggleAsk(to: String) {
         val cur = askBox(to); val last = askSwap.remove(to)
         if (last?.second == cur) { setAskBox(to, last.first); return }
         // 任务里空着也行：按最近聊的写
         if (cur.isBlank() && to.isEmpty()) { notice = "先写一句你想要的，再点这里"; return }
-        asking = AskSheet(to, cur.trim()); panel = Panel.Ask; loadAsk()
+        val nudge = if (to.isEmpty()) null else nudgeOf(to)
+        nudge?.let { nudgeSeen[to] = it.at }
+        asking = AskSheet(to, cur.trim(), nudge = nudge); panel = Panel.Ask; loadAsk()
     }
     fun loadAsk() {
         val a = asking ?: return

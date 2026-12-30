@@ -25,4 +25,9 @@ class ExpertAskTest {
         assertEquals("修好导出", r.goal); assertEquals(listOf("没说哪个导出"), r.issues)
         assertEquals("修复导出失败。\n\n1. 先复现", askText(r, emptyMap()))
     }
+
+    @Test fun showsWhatProfessionalsCallIt() {
+        val r = parseAsk(JSONObject("""{"prompt":"先看是不是缺少土狼时间","names":[{"term":"土狼时间（Coyote Time）","what":"离开边缘后仍然可以起跳"},{"term":""}],"ask":[]}"""))!!
+        assertEquals(listOf("土狼时间（Coyote Time）" to "离开边缘后仍然可以起跳"), r.names)
+    }
 }

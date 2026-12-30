@@ -418,6 +418,23 @@ internal fun MessageBubble(
             }
         }
 
+        // 子代理交回的报告、别的会话发来的消息：第一行是谁，点开看正文
+        "relayed" -> {
+            var open by androidx.compose.runtime.saveable.rememberSaveable(msg.id) { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    (if (open) "▾ " else "▸ ") + msg.text.substringBefore('\n'),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = AdeDim,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp)
+                )
+                if (open) MarkdownContent(msg.text.substringAfter('\n', "").trim(), onCopy, Modifier.padding(start = 12.dp))
+            }
+        }
+
         "command-out" -> {
             Text(
                 msg.text,

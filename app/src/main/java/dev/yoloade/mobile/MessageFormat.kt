@@ -89,7 +89,7 @@ data class AdeNoteChip(
 
 data class DisplayMessage(
     val id: String,
-    val role: String, // user, assistant, note, command, command-out, skill, compact, image, user-image
+    val role: String, // user, assistant, note, command, command-out, relayed, skill, compact, image, user-image
     val text: String,
     val at: Long,
     val parts: List<String> = listOf(text),
