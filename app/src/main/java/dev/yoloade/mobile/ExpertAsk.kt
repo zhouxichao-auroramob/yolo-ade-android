@@ -48,7 +48,7 @@ data class Nudge(val about: String, val times: Int, val term: String, val at: Lo
 /** 选了「做成样例」 */
 internal const val ASK_LOOK = -1
 /** to：填回哪个输入框（任务 id，空的是新建任务）；not：给过、都没看上的方向 */
-internal data class AskSheet(val to: String, val text: String, val res: AskHelp? = null, val picks: Map<Int, Int> = emptyMap(), val not: List<String> = emptyList(), val err: String = "", val nudge: Nudge? = null)
+internal data class AskSheet(val to: String, val text: String, val res: AskHelp? = null, val picks: Map<Int, Int> = emptyMap(), val not: List<String> = emptyList(), val nudge: Nudge? = null)
 
 internal fun parseAsk(j: JSONObject): AskHelp? {
     // 电脑还是旧版：只有 say
@@ -86,14 +86,10 @@ internal fun AskPanel(s: MobileState) {
     val a = s.asking ?: return
     val res = a.res
     when {
-        a.err.isNotEmpty() -> Column {
-            Text(a.err, fontSize = 14.sp, color = AdeAmber)
-            TextButton({ s.loadAsk() }) { Text("重试") }
-        }
         res == null -> Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(10.dp))
-            Text("在看最近的对话，写成专业的 prompt…", fontSize = 14.sp, color = AdeDim)
+            Text("在重写…", fontSize = 14.sp, color = AdeDim)
         }
         else -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             a.nudge?.let { Text("「${it.about}」提了 ${it.times} 次，还没说清要改成什么样", fontSize = 13.sp, lineHeight = 19.sp, color = AdeDim) }
@@ -119,6 +115,17 @@ internal fun AskPanel(s: MobileState) {
                 Button({ s.useAsk() }, Modifier.weight(1f).height(48.dp), shape = AdeShape) { Text("填进输入框") }
             }
         }
+    }
+}
+
+/** 正在写 prompt：一条小字，点了不写了 */
+@Composable
+internal fun AskBusyChip(cancel: () -> Unit) {
+    Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AdeBlue)
+        Spacer(Modifier.width(8.dp))
+        Text("在看最近的对话…", fontSize = 13.sp, color = AdeDim)
+        TextButton(cancel) { Text("取消", fontSize = 13.sp) }
     }
 }
 

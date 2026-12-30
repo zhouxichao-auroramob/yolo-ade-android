@@ -1186,7 +1186,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                         minLines = 4, maxLines = 8, modifier = Modifier.fillMaxWidth(), shape = AdeShape, enabled = !s.working
                     )
                     TextButton({ s.toggleAsk("") }, enabled = !s.working && (s.online || s.askOn(""))) {
-                        Icon(painterResource(R.drawable.ic_expert), null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (s.askOn("")) "恢复原文" else "写成专业 prompt")
+                        Icon(painterResource(R.drawable.ic_expert), null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (s.askBusy("")) "正在写，点一下取消" else if (s.askOn("")) "恢复原文" else "写成专业 prompt")
                     }
                     Text(stringResource(R.string.task_permission), color = AdeDim, fontSize = 13.sp)
                     Button(

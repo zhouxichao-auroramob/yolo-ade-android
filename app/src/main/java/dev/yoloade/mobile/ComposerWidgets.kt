@@ -234,7 +234,8 @@ internal fun ConversationComposer(
     ) {
         HorizontalDivider(color = AdeBorder.copy(alpha = 0.45f))
 
-        if (canQuick && s.online) s.nudgeOf(task.id)?.let { NudgeChip(it) { s.toggleAsk(task.id) } }
+        if (s.askBusy(task.id) && s.panel != Panel.Ask) AskBusyChip(s::closeAsk)
+        else if (canQuick && s.online) s.nudgeOf(task.id)?.let { NudgeChip(it) { s.toggleAsk(task.id) } }
 
         // 在干活时不摆：这时候多半在看它做事，屏幕留给对话
         if (canQuick && draft.isBlank() && !isBusy) {

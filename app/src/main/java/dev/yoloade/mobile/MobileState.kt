@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -961,24 +962,37 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     private val nudgeSeen = mutableStateMapOf<String, Long>()
     internal fun nudgeOf(id: String): Nudge? = detail?.nudge?.takeIf { it.at != nudgeSeen[id] }
     fun toggleAsk(to: String) {
+        if (askBusy(to)) { closeAsk(); return }
         val cur = askBox(to); val last = askSwap.remove(to)
         if (last?.second == cur) { setAskBox(to, last.first); return }
         // 任务里空着也行：按最近聊的写
         if (cur.isBlank() && to.isEmpty()) { notice = "先写一句你想要的，再点这里"; return }
         val nudge = if (to.isEmpty()) null else nudgeOf(to)
         nudge?.let { nudgeSeen[to] = it.at }
-        asking = AskSheet(to, cur.trim(), nudge = nudge); panel = Panel.Ask; loadAsk()
+        asking = AskSheet(to, cur.trim(), nudge = nudge); loadAsk()
     }
+    /** 正在写：不弹面板，输入框上面一条小字；写好了才打开 */
+    internal fun askBusy(to: String) = asking?.let { it.to == to && it.res == null } == true
     fun loadAsk() {
         val a = asking ?: return
-        asking = a.copy(res = null, picks = emptyMap(), err = "")
+        val open = panel == Panel.Ask
+        asking = a.copy(res = null, picks = emptyMap())
         askJob?.cancel()
         askJob = viewModelScope.launch {
-            val body = org.json.JSONObject().put("action", "ask_help").put("id", a.to).put("text", a.text).put("not", org.json.JSONArray(a.not))
-            val next = try { parseAsk(bridge.ask(device, body, 60_000))?.let { asking?.copy(res = it) } ?: asking?.copy(err = "没答上来，再试一次") }
+            val body = org.json.JSONObject().put("action", "ask_help").put("id", a.to).put("text", a.text).put("not", org.json.JSONArray(a.not)).put("fine", true)
+            var say = "没答上来，再试一次"
+            val res = try { bridge.ask(device, body, 60_000).let { if (it.optBoolean("fine")) { say = if (a.text.isEmpty()) "没有要提醒的" else "都说清楚了，没有要改的"; null } else parseAsk(it) } }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { asking?.copy(err = if (e.message == "不支持的操作") "电脑上的 ADE 要先更新，才能用这个" else e.message ?: "没答上来，再试一次") }
-            if (asking?.to == a.to) asking = next
+            catch (e: Exception) { say = if (e.message == "不支持的操作") "电脑上的 ADE 要先更新，才能用这个" else e.message ?: say; null }
+            if (asking?.to != a.to) return@launch
+            // 没有要改的、没答上来：一句话说完；重写时没成，原来那份留着
+            if (res == null) { notice = say; if (open) asking = a else asking = null; return@launch }
+            // 正开着别的面板：等关了再打开，不抢；已经走开了就算了
+            if (a.to.isNotEmpty()) snapshotFlow { panel }.first { it == null || it == Panel.Ask }
+            if (if (a.to.isEmpty()) panel != Panel.New && panel != Panel.Ask else taskId != a.to) { asking = null; return@launch }
+            // 等的时候又改了字：不拿旧的盖掉
+            if (askBox(a.to).trim() != a.text) { asking = null; notice = "内容改过了，再点一次"; if (panel == Panel.Ask) panel = null; return@launch }
+            asking = asking?.copy(res = res); panel = Panel.Ask
         }
     }
     fun pickAsk(i: Int, k: Int) { asking = asking?.let { it.copy(picks = if (it.picks[i] == k) it.picks - i else it.picks + (i to k)) } }
