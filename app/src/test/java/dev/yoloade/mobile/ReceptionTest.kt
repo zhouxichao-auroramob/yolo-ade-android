@@ -1,6 +1,7 @@
 package dev.yoloade.mobile
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReceptionTest {
@@ -126,5 +127,13 @@ class ReceptionTest {
         val title = { a: RcAsk -> receptionRows(data(listOf(msg("a", 10)), listOf(a))).second.single().let { it.title to it.why } }
         assertEquals("要不要做？" to "你选了「做」", title(job))
         assertEquals("给 agent 看的一大段" to "", title(job.copy(topic = "")))
+    }
+
+    @Test fun aMessageWaitingForYourYesSaysWhoItGoesTo() {
+        val a = parseApprovals(org.json.JSONArray("""[{"id":"a","send_to":"小高","level":"内部数据库地址","text":"地址换了","decide":{"page":"https://x"}},{"id":"b","who":"小王","level":"推分支","text":"git push"}]"""))
+        assertEquals(listOf("小高" to "", "" to "小王"), a.map { it.sendTo to it.who })
+        assertTrue(approvalWhy(a[0]).contains("内部数据库地址。同意后马上发出"))
+        assertEquals("处理这条消息时有一步要你同意才能做：推分支", approvalWhy(a[1]))
+        assertTrue(parseApprovals(null).isEmpty()) // 旧版电脑不带这一项
     }
 }

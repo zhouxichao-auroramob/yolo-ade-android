@@ -778,6 +778,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
 
     // 要你处理横条（与下方交互卡去重，参考 Mac attnBanner）
     val cardedTargetId = detail?.asking?.targetId ?: detail?.termMenu?.targetId
+    val approvals = detail?.approvals.orEmpty().filter { it.id !in s.approved }
     AttentionBanner(
         task = task,
         items = s.overview.attentionItems(task),
@@ -786,8 +787,10 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
         onJumpToRole = s::openTask,
         answered = s.sendingTask == task.id || displayMessages.lastOrNull()?.role == "user",
         justPicked = s.justPicked(),
-        hasSecretCard = detail?.secrets.orEmpty().isNotEmpty()
+        hasSecretCard = detail?.secrets.orEmpty().isNotEmpty(),
+        hasApproval = approvals.isNotEmpty() || s.approved.values.any { System.currentTimeMillis() - it < 8000 }
     )
+    ApprovalCards(s, task, approvals)
 
     // 要输密码的命令
     detail?.secrets.orEmpty().forEach { j ->

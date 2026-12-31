@@ -61,6 +61,8 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     var notice by mutableStateOf("")
     /** 刚点了确认 / 回答的任务 → 时间：要你处理横条 8 秒内不再提同一个确认 */
     val menuPickedAt = androidx.compose.runtime.mutableStateMapOf<String, Long>()
+    /** 刚批完的几步（编号 → 什么时候）：电脑过几秒才更新，先收起 */
+    val approved = androidx.compose.runtime.mutableStateMapOf<String, Long>()
     fun justPicked(): Set<String> { val now = System.currentTimeMillis(); return menuPickedAt.filterValues { now - it < 8000 }.keys }
     /** 点了消息里命令后面的「!」：先问一句再在电脑上跑 */
     var runAsk by mutableStateOf<Pair<String, String>?>(null)

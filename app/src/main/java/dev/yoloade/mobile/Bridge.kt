@@ -197,6 +197,8 @@ data class Detail(
     val asking: AskingPrompt? = null,
     val termMenu: TermMenuPrompt? = null,
     val secrets: List<SecretAsk> = emptyList(),
+    /** 它的接待里等你同意的几步 */
+    val approvals: List<RcApproval> = emptyList(),
     val slash: List<SlashCommand> = emptyList(),
     val live: LiveProgress? = null,
     val kidSpec: ModelSpec? = null,
@@ -386,7 +388,7 @@ class Bridge(private val context: Context) {
     suspend fun savedDetail(id: String): Detail? = withContext(Dispatchers.IO) {
         runCatching {
             saved.task(id)?.let { t ->
-                detail(t.detail).copy(messages = t.messages.map(::lineOf), menu = false, asking = null, termMenu = null, secrets = emptyList(), live = null, activity = null, stuck = null, suggest = "", terminalScreen = "")
+                detail(t.detail).copy(messages = t.messages.map(::lineOf), menu = false, asking = null, termMenu = null, secrets = emptyList(), approvals = emptyList(), live = null, activity = null, stuck = null, suggest = "", terminalScreen = "")
             }
         }.getOrNull()
     }
@@ -821,6 +823,7 @@ class Bridge(private val context: Context) {
             asking = asking,
             termMenu = termMenu,
             secrets = data.optJSONArray("secrets")?.items { SecretAsk(it.string("id"), it.string("from"), it.string("why"), it.string("cmd"), it.string("state"), it.string("prompt"), it.optBoolean("hidden", true)) }.orEmpty(),
+            approvals = grouped(parseApprovals(data.optJSONArray("approvals"))),
             slash = slash,
             live = live,
             kidSpec = parseSpec(data.optJSONObject("kidSpec")),

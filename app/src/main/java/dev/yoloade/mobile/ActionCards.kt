@@ -45,7 +45,9 @@ internal fun AttentionBanner(
     /** 刚在卡片上点了确认的任务：后台状态要过几秒才更新，这几秒里别再喊同一个确认（对齐 Mac） */
     justPicked: Set<String> = emptySet(),
     /** 要输密码的卡片正摆在下面：横条不再说一遍（对齐 Mac） */
-    hasSecretCard: Boolean = false
+    hasSecretCard: Boolean = false,
+    /** 接待里等你同意的卡片正摆在下面，或刚批完 */
+    hasApproval: Boolean = false
 ) {
     val visible = items.filter { x ->
         val coveredByMenu = (x.id == cardedTargetId || x.id in justPicked) &&
@@ -56,7 +58,8 @@ internal fun AttentionBanner(
         // 「要你定 N 件」说的是这个任务自己的上一条话：在它的页面上不提（下面马上就是「要你做的」卡，对齐 Mac）
         val coveredByAnswer = decide && (x.status == "busy" || x.id == task.id)
         val coveredBySecret = hasSecretCard && (x.attention.startsWith("要你输一下") || x.attention.startsWith("Needs your input"))
-        !coveredBySecret && !coveredByMenu && !coveredByTodo && !coveredByAnswer
+        val coveredByApproval = hasApproval && x.role == RECEPTION_ROLE && Regex("等你[批同]").containsMatchIn(x.attention)
+        !coveredByApproval && !coveredBySecret && !coveredByMenu && !coveredByTodo && !coveredByAnswer
     }
     if (visible.isEmpty()) return
     Column(

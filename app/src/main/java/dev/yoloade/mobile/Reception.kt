@@ -1,6 +1,7 @@
 package dev.yoloade.mobile
 
 import android.util.Base64
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,7 +39,8 @@ import org.json.JSONObject
 const val RECEPTION_ROLE = "接待"
 
 data class RcReply(val text: String, val pending: Boolean, val mine: Boolean, val at: Long)
-data class RcApproval(val text: String, val level: String, val url: String, val stale: Boolean = false, val id: String = "", val group: String = "", val decide: JSONObject? = null)
+data class RcApproval(val text: String, val level: String, val url: String, val stale: Boolean = false, val id: String = "", val group: String = "", val decide: JSONObject? = null,
+    /** 主动发出去的消息在等你同意：发给谁 */ val sendTo: String = "", /** 任务页上用：在处理谁的消息 */ val who: String = "")
 data class RcDecided(val ok: Boolean, val text: String, val level: String, val at: Long, /** 没先问你就做了的 */ val auto: Boolean = false)
 data class RcMsg(
     val id: String, val at: Long, val state: String, val fromOwner: Boolean, val to: String, val sender: String, val senderId: String,
@@ -178,7 +180,7 @@ fun receptionRows(d: RcData, now: Long = System.currentTimeMillis()): Pair<List<
         }
         RcRow(m.id, false, nameOf(m), if (m.group) "群里" else "私聊", m.at, status, m.text, steps.sortedBy { it.at }, m.steps, m.count, m.quotes, m.id.startsWith("om_"), m.files, m.quoteFiles)
     } + d.asks.filter { it.state == "done" && it.answer.isNotEmpty() && it.from !in ids }.map { RcRow(it.id, false, "", "", it.at, "", "", asked(it)) }
-    val todo = d.feed.flatMap { m -> grouped(m.approvals).map { RcTodo("approve", it.id.ifEmpty { m.id }, if (m.fromOwner) "" else nameOf(m), "处理这条消息时有一步要你同意才能做" + (if (it.level.isNotEmpty()) "：${it.level}" else "") + if (it.stale) "（这条消息已经回完了，不批也不影响）" else "", it.text, emptyList(), it) } } +
+    val todo = d.feed.flatMap { m -> grouped(m.approvals).map { RcTodo("approve", it.id.ifEmpty { m.id }, if (it.sendTo.isNotEmpty()) "发给 ${it.sendTo}" else if (m.fromOwner) "" else nameOf(m), approvalWhy(it), it.text, emptyList(), it) } } +
         d.asks.filter { it.state != "done" }.map { a ->
             RcTodo(when { a.state == "going" -> "going"; a.todo -> "job"; a.state == "open" || a.state == "sent" && a.options.isEmpty() -> "ask"; else -> a.state }, a.id, a.who.ifEmpty { d.feed.find { it.id == a.from }?.let(::nameOf).orEmpty() }, a.topic.ifEmpty { a.text }, if (a.todo && a.topic.isEmpty()) "" else a.why, a.options, reply = a.reply, job = a.takeIf { it.todo && it.state != "going" }, pick = if (a.todo) "" else a.pick, err = a.err)
         }
@@ -201,6 +203,14 @@ internal fun noPic(t: String, n: Int): String {
     return Regex("\\[(?:图片|视频)[^\\]]*]\\n?").replace(t) { if (left-- > 0) "" else it.value }.trim()
 }
 
+internal fun parseApprovals(a: org.json.JSONArray?): List<RcApproval> =
+    a.each { RcApproval(it.s("text"), it.s("level"), it.s("url"), it.optBoolean("stale"), it.s("id"), it.s("group"), it.optJSONObject("decide"), it.s("send_to"), it.s("who")) }
+
+/** 卡片上写的那句：为什么要你同意 */
+internal fun approvalWhy(a: RcApproval): String =
+    if (a.sendTo.isNotEmpty()) "消息里可能有不该外发的内容：${a.level}。同意后马上发出"
+    else "处理这条消息时有一步要你同意才能做" + (if (a.level.isNotEmpty()) "：${a.level}" else "") + if (a.stale) "（这条消息已经回完了，不批也不影响）" else ""
+
 fun parseReception(o: JSONObject): RcData = RcData(
     o.s("name"), o.s("bot"), o.s("duty"), o.optBoolean("on"), o.optBoolean("running"), o.s("err"),
     o.optJSONArray("feed").each { m ->
@@ -208,7 +218,7 @@ fun parseReception(o: JSONObject): RcData = RcData(
         RcMsg(m.s("id"), m.optLong("at"), m.s("state"), m.optBoolean("from_owner"), m.s("to"), m.s("sender"), m.s("sender_id"), m.s("chat_type") == "group",
             m.optJSONArray("texts")?.let { t -> (0 until t.length()).joinToString("\n") { t.optString(it) } }.orEmpty(),
             m.optJSONArray("replies").each { RcReply(it.s("text"), it.optBoolean("pending"), it.optBoolean("mine"), it.optLong("at")) },
-            m.optJSONArray("approvals").each { RcApproval(it.s("text"), it.s("level"), it.s("url"), it.optBoolean("stale"), it.s("id"), it.s("group"), it.optJSONObject("decide")) },
+            parseApprovals(m.optJSONArray("approvals")),
             m.optJSONArray("decided").each { RcDecided(it.optBoolean("ok"), it.s("text"), it.s("level"), it.optLong("at"), it.optBoolean("auto")) },
             c?.s("answer").orEmpty(), c?.s("from").orEmpty(), m.s("chat_id"), m.optBoolean("passed"), m.s("chat"), m.s("chat_name"),
             m.optInt("count"), m.optJSONArray("steps").each { Triple(it.s("text"), it.optLong("at"), !it.isNull("done")) },
@@ -281,15 +291,40 @@ private fun Pill(text: String, primary: Boolean = false, enabled: Boolean = true
         modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (primary && enabled) AdeBlue else AdeSubtle).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp))
 }
 
+/** 把「同意 / 不同意」发出去，办完说一声 */
+@Composable
+private fun Deciding(s: MobileState, now: Pair<RcApproval, Boolean>?, end: (RcApproval, Boolean) -> Unit) {
+    now?.let { (a, ok) -> key(a.id, ok) { Approver(a.decide!!, ok) { r ->
+        end(a, r.isEmpty())
+        s.notice = r.ifEmpty { if (a.sendTo.isNotEmpty()) (if (ok) "同意了，正在发出" else "没同意，这条不发") else if (ok) "同意了，接着做" else "没同意，这步不做" }
+    } } }
+}
+
+/** 任务页：它的接待里等你同意的几步直接摆出来，不用先点进接待 */
+@Composable
+internal fun ApprovalCards(s: MobileState, task: Task, list: List<RcApproval>) {
+    var deciding by remember(task.id) { mutableStateOf<Pair<RcApproval, Boolean>?>(null) }
+    Deciding(s, deciding) { a, done -> deciding = null; if (done) s.approved[a.id] = System.currentTimeMillis() }
+    list.forEach { a -> key(a.id) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).border(1.dp, AdeAmber.copy(alpha = 0.6f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            val who = if (a.sendTo.isNotEmpty()) "发给 ${a.sendTo}" else a.who
+            Text("要你批" + if (who.isNotEmpty()) " · $who" else "", fontSize = 12.5.sp, color = AdeAmber)
+            Text(approvalWhy(a), fontSize = 14.5.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium, color = AdeText)
+            // 全文可能很长：在卡片里滚，不把输入框顶出屏幕
+            Column(Modifier.heightIn(max = 180.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) { Folded(a.text, AdeDim, mono = a.sendTo.isEmpty()) }
+            if (a.decide != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Pill(if (deciding?.first?.id == a.id) "正在提交…" else "同意", primary = true, enabled = deciding == null && s.online) { deciding = a to true }
+                Pill(if (a.sendTo.isEmpty()) "不同意" else "不发", enabled = deciding == null && s.online) { deciding = a to false }
+            } else Text("到消息里那张卡片上点同意或拒绝", fontSize = 12.5.sp, color = AdeDim)
+        }
+    } }
+}
+
 @Composable
 internal fun ColumnScope.Reception(s: MobileState, task: Task) {
     var deciding by remember(task.id) { mutableStateOf<Pair<RcApproval, Boolean>?>(null) }
     val gone = remember(task.id) { mutableStateListOf<String>() } // 刚批完的，先收起
-    deciding?.let { (a, ok) -> key(a.id, ok) { Approver(a.decide!!, ok) { r ->
-        deciding = null
-        if (r.isEmpty()) gone.add(a.id)
-        s.notice = r.ifEmpty { if (ok) "同意了，接着做" else "没同意，这步不做" }
-    } } }
+    Deciding(s, deciding) { a, done -> deciding = null; if (done) gone.add(a.id) }
     var target by remember(task.id) { mutableStateOf<Triple<String, String, String>?>(null) } // (reply / ask, 编号, 显示的名字)
     val to = remember(task.id) { mutableStateListOf<RcPerson>() }
     var picking by remember(task.id) { mutableStateOf(false) }
@@ -351,7 +386,7 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
                         if (job != null) JobIcon(R.drawable.ic_close, "不用办了", !s.working, s.tap.on("rc-" + t.id + "/")) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
                     }
                     Text(t.title, fontSize = 15.5.sp, lineHeight = 23.sp, fontWeight = if (t.kind == "fyi" || t.kind == "job") FontWeight.Normal else FontWeight.Medium, color = AdeText)
-                    if (t.why.isNotEmpty() && t.kind != "going") Folded(t.why, AdeDim, mono = t.kind == "approve")
+                    if (t.why.isNotEmpty() && t.kind != "going") Folded(t.why, AdeDim, mono = t.kind == "approve" && t.approval?.sendTo.isNullOrEmpty())
                     if (t.reply.isNotEmpty() && t.kind == "ask") Folded("定完会一起回给对方：${t.reply}", AdeDim)
                     if (t.err.isNotEmpty() && t.kind != "going") Text((if (t.pick.isNotEmpty()) "「${t.pick}」" else "") + "没发出去，再点一次：${t.err}", fontSize = 13.sp, color = AdeAmber)
                     when (t.kind) {
@@ -362,7 +397,7 @@ internal fun ColumnScope.Reception(s: MobileState, task: Task) {
                         "approve" -> if (t.approval?.decide != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             val mine = deciding?.first?.id == t.approval.id
                             Pill(if (mine) "正在提交…" else "同意", primary = true, enabled = deciding == null) { deciding = t.approval to true }
-                            Pill("不同意", enabled = deciding == null) { deciding = t.approval to false }
+                            Pill(if (t.approval.sendTo.isEmpty()) "不同意" else "不发", enabled = deciding == null) { deciding = t.approval to false }
                         } else Text("到消息里那张卡片上点同意或拒绝", fontSize = 12.5.sp, color = AdeDim)
                         "sent" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Pill(if (s.tap.on("rc-" + t.id + "/")) "正在提交…" else "不用管", enabled = !s.working) { s.act("rc-" + t.id + "/") { s.receptionAct("reception_answer", task.id, t.id) } }
