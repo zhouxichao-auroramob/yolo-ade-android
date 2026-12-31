@@ -947,6 +947,30 @@ private fun SettingsRow(label: String, value: String, valueColor: Color = AdeDim
     }
 }
 
+/** 最近在 GitHub 上提交了几次、改了多少行；电脑没装 gh 时不显示 */
+@Composable
+private fun GithubRows(g: org.json.JSONObject?, range: String) {
+    if (g == null) return
+    val r = if (range == "week") "d14" else range
+    val err = if (g.isNull("err")) "" else g.optString("err")
+    Text("GitHub 提交" + if (r == "all") "（最近 30 天）" else "", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = AdeText)
+    if (g.optLong("at") == 0L) {
+        Text(when { err == "login" -> "电脑上的 gh 还没登录，在终端运行 gh auth login"; err.isNotEmpty() -> "这次没读到，稍后会再试：$err"; else -> "电脑正在读取，大约一分钟" }, fontSize = 12.sp, color = AdeDim)
+        return
+    }
+    val list = g.optJSONArray("repos")
+    val rows = (0 until (list?.length() ?: 0)).map { list!!.getJSONArray(it) }.map { it.optString(0) to it.optJSONObject(1)?.optJSONObject(r) }
+        .filter { (it.second?.optInt("commits") ?: 0) > 0 }.sortedByDescending { it.second!!.optInt("commits") }
+    (listOf("${rows.size} 个仓库合计" to g.optJSONObject("total")?.optJSONObject(r)) + rows.take(5)).forEachIndexed { i, (name, v) ->
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(name, Modifier.weight(1f), fontSize = 13.sp, color = if (i == 0) AdeText else AdeDim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text("%,d 次".format(v?.optInt("commits") ?: 0), fontSize = 13.sp, color = AdeText)
+            Text("+%,d".format(v?.optLong("add") ?: 0), fontSize = 12.sp, color = AdeGreen)
+            Text("−%,d".format(v?.optLong("del") ?: 0), fontSize = 12.sp, color = AdeRed)
+        }
+    }
+}
+
 /** 用量统计：几个大数字 + 一条折线（今天每小时 / 近 14 天每天 / 全部每天）+ 按工具、按模型 */
 @Composable
 private fun StatsView(s: MobileState) {
@@ -1000,6 +1024,7 @@ private fun StatsView(s: MobileState) {
             listOf(0, rows.size / 2, rows.size - 1).distinct().forEach { Text(f.format(java.util.Date(rows[it].optLong(0))), fontSize = 11.sp, color = AdeDim) }
         }
     }
+    GithubRows(st.optJSONObject("github"), r)
     // 按工具
     val tools = st.optJSONArray("tools")
     if (tools != null && tools.length() > 0) {

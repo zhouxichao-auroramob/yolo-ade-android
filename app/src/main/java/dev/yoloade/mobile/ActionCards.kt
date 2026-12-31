@@ -164,7 +164,8 @@ internal fun LiveActivityBar(
         else -> "在等你说话"
     }
     val elapsedText = when {
-        busy && live != null && live.started > 0L -> "已经跑了 ${formatDuration(maxOf(0L, (nowMs - live.started) / 1000L))}"
+        // 上一轮已经结束、新的还没开始记的那一会儿不写用时，不然会从很早以前那句话算起
+        busy && live != null && live.started > 0L && live.ended == 0L -> "已经跑了 ${formatDuration(maxOf(0L, (nowMs - live.started) / 1000L))}"
         !busy && live != null && live.started > 0L && ended > live.started -> "用了 ${formatDuration((ended - live.started) / 1000L)}"
         else -> ""
     }

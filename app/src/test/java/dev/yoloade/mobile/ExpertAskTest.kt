@@ -30,4 +30,9 @@ class ExpertAskTest {
         val r = parseAsk(JSONObject("""{"prompt":"先看是不是缺少土狼时间","names":[{"term":"土狼时间（Coyote Time）","what":"离开边缘后仍然可以起跳"},{"term":""}],"ask":[]}"""))!!
         assertEquals(listOf("土狼时间（Coyote Time）" to "离开边缘后仍然可以起跳"), r.names)
     }
+
+    @Test fun saysWhichLineItRewrote() {
+        assertEquals("首页太丑了", parseAsk(JSONObject("""{"from":"首页太丑了","prompt":"重做首页"}"""))!!.from)
+        assertEquals("", parseAsk(JSONObject("""{"from":null,"prompt":"重做首页"}"""))!!.from)
+    }
 }

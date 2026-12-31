@@ -41,8 +41,8 @@ import org.json.JSONObject
 /** 「写成专业 prompt」：电脑上的模型看最近的对话和这次写的，指出哪里没说清，替你写成一段专业的 prompt，再给几个方向点选。写成的话和电脑上的 app/ui/expert.js 一样 */
 internal data class AskOpt(val see: String, val term: String)
 internal data class AskQ(val q: String, val look: Boolean, val opts: List<AskOpt>)
-/** names：专业的叫法和它是什么 */
-internal data class AskHelp(val prompt: String, val ask: List<AskQ>, val goal: String = "", val issues: List<String> = emptyList(), val names: List<Pair<String, String>> = emptyList())
+/** names：专业的叫法和它是什么；from：没写新的时候，根据你说的哪句写的 */
+internal data class AskHelp(val prompt: String, val ask: List<AskQ>, val goal: String = "", val issues: List<String> = emptyList(), val names: List<Pair<String, String>> = emptyList(), val from: String = "")
 /** 用户反复提、一直没说清要改成什么样的那件事；at：看到他几点说的那句为止 */
 data class Nudge(val about: String, val times: Int, val term: String, val at: Long)
 /** 选了「做成样例」 */
@@ -61,7 +61,7 @@ internal fun parseAsk(j: JSONObject): AskHelp? {
         val o = a.optJSONArray("opts") ?: return@mapNotNull null
         val opts = (0 until o.length()).mapNotNull { k -> o.optJSONObject(k)?.let { AskOpt(it.optString("see"), it.optString("term")) } }
         if (opts.size < 2) null else AskQ(a.optString("q"), a.optBoolean("look"), opts)
-    }, if (j.isNull("goal")) "" else j.optString("goal").trim(), issues, names)
+    }, if (j.isNull("goal")) "" else j.optString("goal").trim(), issues, names, if (j.isNull("from")) "" else j.optString("from").trim())
 }
 
 /** 换进输入框的那段：写好的 prompt，点选的结果接在后面 */
@@ -93,6 +93,7 @@ internal fun AskPanel(s: MobileState) {
         }
         else -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             a.nudge?.let { Text("「${it.about}」提了 ${it.times} 次，还没说清要改成什么样", fontSize = 13.sp, lineHeight = 19.sp, color = AdeDim) }
+            if (res.from.isNotEmpty()) Text("根据你最近说的：「${hideAttachmentPaths(res.from)}」", fontSize = 13.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, color = AdeDim)
             if (res.goal.isNotEmpty()) AskPart("你要办的事") { Text(res.goal, fontSize = 14.sp, lineHeight = 21.sp, color = AdeText) }
             if (res.names.isNotEmpty()) AskPart("专业的叫法") { res.names.forEach { (term, what) ->
                 Text(term, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = AdeText)
@@ -124,7 +125,7 @@ internal fun AskBusyChip(cancel: () -> Unit) {
     Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AdeBlue)
         Spacer(Modifier.width(8.dp))
-        Text("在看最近的对话…", fontSize = 13.sp, color = AdeDim)
+        Text("正在看最近的对话，写专业 prompt…", Modifier.weight(1f, fill = false), fontSize = 13.sp, color = AdeText)
         TextButton(cancel) { Text("取消", fontSize = 13.sp) }
     }
 }

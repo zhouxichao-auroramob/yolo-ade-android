@@ -765,7 +765,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         val l = try { askPeople(q) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { if (q.isNotEmpty()) notice = e.message ?: "搜不了人"; null }
-        val got = (0 until (l?.length() ?: 0)).mapNotNull { l?.optJSONObject(it) }.map { RcPerson(it.optString("name"), it.optString("avatar")) }
+        val got = (0 until (l?.length() ?: 0)).mapNotNull { l?.optJSONObject(it) }.map { RcPerson(it.optString("name"), it.optString("avatar"), it.optString("tag"), it.optString("note")) }
         if (q.isEmpty()) { if (l != null) people = got } else found = q to got
     }
 
@@ -965,7 +965,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         if (askBusy(to)) { closeAsk(); return }
         val cur = askBox(to); val last = askSwap.remove(to)
         if (last?.second == cur) { setAskBox(to, last.first); return }
-        // 任务里空着也行：按最近聊的写
+        // 任务里空着也行：从最近说的几句里挑没说清的
         if (cur.isBlank() && to.isEmpty()) { notice = "先写一句你想要的，再点这里"; return }
         val nudge = if (to.isEmpty()) null else nudgeOf(to)
         nudge?.let { nudgeSeen[to] = it.at }
@@ -981,7 +981,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         askJob = viewModelScope.launch {
             val body = org.json.JSONObject().put("action", "ask_help").put("id", a.to).put("text", a.text).put("not", org.json.JSONArray(a.not)).put("fine", true)
             var say = "没答上来，再试一次"
-            val res = try { bridge.ask(device, body, 60_000).let { if (it.optBoolean("fine")) { say = if (a.text.isEmpty()) "没有要提醒的" else "都说清楚了，没有要改的"; null } else parseAsk(it) } }
+            val res = try { bridge.ask(device, body, 60_000).let { if (it.optBoolean("fine")) { say = if (a.text.isEmpty()) "最近说的都清楚，不用改写。想改哪句，写在输入框里再点" else "已经说清楚了，不用改"; null } else parseAsk(it) } }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { say = if (e.message == "不支持的操作") "电脑上的 ADE 要先更新，才能用这个" else e.message ?: say; null }
             if (asking?.to != a.to) return@launch
