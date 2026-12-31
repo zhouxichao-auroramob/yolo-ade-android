@@ -22,6 +22,9 @@ class FirstGoodTest {
         assertFalse(unanswered(listOf(m("user", "看一下", 50_000)), 60_000))
         assertFalse(unanswered(listOf(m("user", "看一下", 1000), m("assistant", "好", 2000)), 60_000))
         assertFalse(unanswered(listOf(m("user", "（ADE 刚重启）", 1000)), 60_000))
+        val from = { who: String -> Line("relayed", "任务「甲」发来消息\n\n好了吗", 1000, from = who) }
+        assertTrue(unanswered(listOf(from("3608-ab")), 60_000)); assertFalse(unanswered(listOf(from("ade")), 60_000))
+        assertEquals("3608-ab", groupMessages(listOf(from("3608-ab"))).single().from)
     }
 
     @Test fun waveMovesWithTheVoice() {

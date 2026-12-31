@@ -353,6 +353,31 @@ internal fun MarkdownContent(
     }
 }
 
+/** 别的任务、别的会话发来的：放左边，跟你说的分开；点名字打开那个任务 */
+@Composable
+private fun PeerMessage(msg: DisplayMessage, onCopy: (String) -> Unit, onOpenShortId: (String) -> Unit) {
+    val body = msg.text.substringAfter('\n', "").trim()
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val task = msg.from != "session"
+            Text(
+                msg.text.substringBefore('\n'),
+                fontSize = 12.sp,
+                color = if (task) AdeBlue else AdeDim,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).clip(RoundedCornerShape(4.dp)).clickable(enabled = task) { onOpenShortId(msg.from.take(8)) }.padding(vertical = 2.dp)
+            )
+            if (msg.at > 0L) Text(formatTime(msg.at), fontSize = 11.sp, color = AdeDim.copy(alpha = 0.72f))
+            Text("复制", fontSize = 11.sp, color = AdeDim.copy(alpha = 0.78f), modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { onCopy(body) }.padding(horizontal = 4.dp, vertical = 1.dp))
+        }
+        Surface(color = AdeCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, AdeBorder), modifier = Modifier.padding(top = 3.dp).widthIn(max = 560.dp)) {
+            MarkdownContent(body, onCopy, Modifier.padding(12.dp, 9.dp))
+        }
+    }
+}
+
 @Composable
 internal fun MessageBubble(
     msg: DisplayMessage,
@@ -419,7 +444,7 @@ internal fun MessageBubble(
         }
 
         // 子代理交回的报告、别的会话发来的消息：第一行是谁，点开看正文
-        "relayed" -> {
+        "relayed" -> if (msg.from.isNotEmpty() && msg.from != "ade") PeerMessage(msg, onCopy, onOpenShortId) else {
             var open by androidx.compose.runtime.saveable.rememberSaveable(msg.id) { mutableStateOf(false) }
             Column(Modifier.fillMaxWidth()) {
                 Text(

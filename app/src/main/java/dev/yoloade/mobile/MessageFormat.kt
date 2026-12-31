@@ -96,7 +96,8 @@ data class DisplayMessage(
     val ran: List<LiveStep> = emptyList(), // 说完以后做的步骤
     val voice: Boolean = false, // 语音说的
     val ades: List<AdeBlock> = emptyList(), // 回复里的组件
-    val raws: List<String> = emptyList() // 开了转翻译：每段（跟 parts 对着）真正的原文，没翻的是空
+    val raws: List<String> = emptyList(), // 开了转翻译：每段（跟 parts 对着）真正的原文，没翻的是空
+    val from: String = "" // 别处发来的：另一个任务的 id；session = 别的会话；ade = ADE 自动发的
 )
 
 data class ListItem(val depth: Int, val number: Int?, val text: String)
@@ -223,7 +224,7 @@ fun groupMessages(rawMessages: List<Line>): List<DisplayMessage> {
                 ades = prev.ades + m.ade
             )
         } else {
-            groups.add(DisplayMessage(idOf(role, m), role, m.text, m.at, listOf(m.text), m.ran, m.voice, m.ade, listOf(m.raw)))
+            groups.add(DisplayMessage(idOf(role, m), role, m.text, m.at, listOf(m.text), m.ran, m.voice, m.ade, listOf(m.raw), m.from))
         }
     }
     return groups

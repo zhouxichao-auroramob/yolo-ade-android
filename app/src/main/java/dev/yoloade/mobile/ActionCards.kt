@@ -961,7 +961,7 @@ internal const val UNANSWERED = "你最后这句它还没回就停了，发「�
 
 /** 最后一条是你说的、过了 20 秒还没有任何回应 */
 internal fun unanswered(messages: List<Line>, now: Long): Boolean =
-    messages.lastOrNull()?.let { it.role == "user" && !it.text.trimStart().startsWith("（ADE") && it.at > 0 && now - it.at > 20_000 } == true
+    messages.lastOrNull()?.let { (it.role == "user" && !it.text.trimStart().startsWith("（ADE") || it.from.isNotEmpty() && it.from != "ade") && it.at > 0 && now - it.at > 20_000 } == true
 
 internal fun otherJobs(jobs: List<JobCmd>, running: List<LiveStep>): List<JobCmd> {
     val flat = { t: String -> t.removePrefix("运行 ").replace(Regex("\\s+"), "").take(50) }
