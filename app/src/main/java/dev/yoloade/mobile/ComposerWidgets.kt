@@ -196,7 +196,7 @@ internal fun ConversationComposer(
     // 底下展开的：工具（「＋」）或者设置；换任务就收起
     var tray by androidx.compose.runtime.remember(task.id) { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val canSend = s.online && !s.working && detail != null &&
-        (activeTarget != null || (!detail.menu && !s.conflict)) &&
+        (activeTarget != null || !detail.menu) &&
         draft.isNotBlank()
 
     // 电脑猜的下一句放最前面（点了只填进输入框）

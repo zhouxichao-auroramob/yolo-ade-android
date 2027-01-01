@@ -51,6 +51,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
@@ -642,7 +644,7 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
     val real = detail?.messages.orEmpty()
     // 刚发的那句：电脑那边回显之前先摆上（回显了就用电脑的）
     val out = s.outbox?.takeIf { it.first == task.id }
-    val echoed = out != null && real.takeLast(6).any { it.role == "user" && it.text.contains(out.second.take(40)) }
+    val echoed = out != null && (real.takeLast(6).any { it.role == "user" && it.text.contains(out.second.take(40)) } || detail?.queued.orEmpty().any { it.text.contains(out.second.take(40)) })
     LaunchedEffect(echoed) { if (echoed) s.outbox = null }
     val sentAt = remember(out) { System.currentTimeMillis() }
     val messages = remember(real, out, echoed) { if (out != null && !echoed) real + Line("user", out.second, sentAt) else real }
@@ -683,6 +685,21 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
                             listOf(0.9f, 0.7f, 0.82f, 0.5f).forEach { w -> Box(Modifier.fillMaxWidth(w).height(14.dp).clip(RoundedCornerShape(7.dp)).background(AdeSubtle)) }
                         }
                     } else Text(stringResource(R.string.no_messages), color = AdeDim)
+                }
+            }
+            // 列表是倒着排的：最后发的在最下面
+            itemsIndexed(detail?.queued.orEmpty().asReversed(), key = { i, _ -> "queued$i" }) { _, q ->
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("排队中，做完手上这一步就会收到", fontSize = 12.sp, color = AdeDim)
+                        IconButton(onClick = { s.recall(task.id, q) }, enabled = !s.working && s.online, modifier = Modifier.size(36.dp)) {
+                            Icon(painterResource(R.drawable.ic_recall), "撤回，放回输入框", Modifier.size(16.dp), tint = AdeBlue)
+                        }
+                    }
+                    Text(
+                        q.text, fontSize = 14.sp, color = AdeDim, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(AdeSubtle).padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             }
             detail?.stuck?.let { st ->
@@ -840,10 +857,6 @@ private fun ColumnScope.Conversation(s: MobileState, task: Task) {
         )
     }
 
-    if (s.conflict && s.sendingTask != task.id && s.activeSendTarget(task.id) == null) {
-        Warning(stringResource(R.string.draft_conflict))
-    }
-
     val draft = s.drafts[task.id].orEmpty()
     detail?.swap?.let { (from, to, auto) ->
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -950,30 +963,6 @@ private fun SettingsRow(label: String, value: String, valueColor: Color = AdeDim
     }
 }
 
-/** 最近在 GitHub 上提交了几次、改了多少行；电脑没装 gh 时不显示 */
-@Composable
-private fun GithubRows(g: org.json.JSONObject?, range: String) {
-    if (g == null) return
-    val r = if (range == "week") "d14" else range
-    val err = if (g.isNull("err")) "" else g.optString("err")
-    Text("GitHub 提交" + if (r == "all") "（最近 30 天）" else "", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = AdeText)
-    if (g.optLong("at") == 0L) {
-        Text(when { err == "login" -> "电脑上的 gh 还没登录，在终端运行 gh auth login"; err.isNotEmpty() -> "这次没读到，稍后会再试：$err"; else -> "电脑正在读取，大约一分钟" }, fontSize = 12.sp, color = AdeDim)
-        return
-    }
-    val list = g.optJSONArray("repos")
-    val rows = (0 until (list?.length() ?: 0)).map { list!!.getJSONArray(it) }.map { it.optString(0) to it.optJSONObject(1)?.optJSONObject(r) }
-        .filter { (it.second?.optInt("commits") ?: 0) > 0 }.sortedByDescending { it.second!!.optInt("commits") }
-    (listOf("${rows.size} 个仓库合计" to g.optJSONObject("total")?.optJSONObject(r)) + rows.take(5)).forEachIndexed { i, (name, v) ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(name, Modifier.weight(1f), fontSize = 13.sp, color = if (i == 0) AdeText else AdeDim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text("%,d 次".format(v?.optInt("commits") ?: 0), fontSize = 13.sp, color = AdeText)
-            Text("+%,d".format(v?.optLong("add") ?: 0), fontSize = 12.sp, color = AdeGreen)
-            Text("−%,d".format(v?.optLong("del") ?: 0), fontSize = 12.sp, color = AdeRed)
-        }
-    }
-}
-
 /** 用量统计：几个大数字 + 一条折线（今天每小时 / 近 14 天每天 / 全部每天）+ 按工具、按模型 */
 @Composable
 private fun StatsView(s: MobileState) {
@@ -986,8 +975,18 @@ private fun StatsView(s: MobileState) {
     if (st == null) { Text(if (s.online) "在算…" else "连上电脑才看得到", color = AdeDim, fontSize = 13.sp); return }
     // 电脑还是旧版时没有 14 天的合计，先用 7 天的
     val r = if (s.statsRange == "d14" && st.optJSONObject("total")?.has("d14") != true) "week" else s.statsRange
+    // 电脑没装 gh 就没有第二个标签
+    st.optJSONObject("github")?.let { g ->
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(AdeSubtle).padding(3.dp)) {
+            listOf(false to "Token 用量", true to "GitHub 代码量").forEach { (k, l) ->
+                val on = s.statsCode == k
+                Text(l, Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) AdeCard else Color.Transparent).clickable { s.statsCode = k }.padding(vertical = 8.dp), fontSize = 13.5.sp, color = if (on) AdeText else AdeDim, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+        }
+        if (s.statsCode) { CodeStats(g, if (r == "week") "d14" else r); return }
+    }
     fun sum(o: org.json.JSONObject?): Long = if (o == null) 0 else o.optLong("input") + o.optLong("output") + o.optLong("cache_read") + o.optLong("cache_write")
-    fun tok(n: Long): String = when { n >= 1_000_000_000 -> "%.1fB".format(n / 1e9); n >= 1_000_000 -> "%.1fM".format(n / 1e6); n >= 1000 -> "%.0fK".format(n / 1e3); else -> n.toString() }
+    fun tok(n: Long) = shortNum(n)
     val t = st.optJSONObject("total")?.optJSONObject(r)
     val cache = (t?.optLong("cache_read") ?: 0) + (t?.optLong("cache_write") ?: 0)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1027,7 +1026,6 @@ private fun StatsView(s: MobileState) {
             listOf(0, rows.size / 2, rows.size - 1).distinct().forEach { Text(f.format(java.util.Date(rows[it].optLong(0))), fontSize = 11.sp, color = AdeDim) }
         }
     }
-    GithubRows(st.optJSONObject("github"), r)
     // 按工具
     val tools = st.optJSONArray("tools")
     if (tools != null && tools.length() > 0) {
@@ -1055,13 +1053,23 @@ private fun StatsView(s: MobileState) {
     }
 }
 
+/** 内容滑到头以后剩下的那段都收下，不传给弹层，弹层就不会跟着往下走 */
+private object KeepSheet : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+    override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource) = available
+    override suspend fun onPostFling(consumed: androidx.compose.ui.unit.Velocity, available: androidx.compose.ui.unit.Velocity) = available
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PanelContent(s: MobileState, panel: Panel) {
     val close = { if (panel == Panel.Ask) s.closeAsk() else s.panel = null }
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
+    val tallest = with(androidx.compose.ui.platform.LocalDensity.current) { (window - WindowInsets.statusBars.getTop(this)).coerceAtLeast(1).toDp() }
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // 往下拉不关：翻内容时很容易误关，写了一半的也没了。点右上角的叉、点外面、按返回才关
+        dragHandle = null,
         // 后面那页只稍微压暗一点：面板短的时候后面的字还看得清
         scrimColor = Color.Black.copy(alpha = 0.28f),
         containerColor = AdeCard,
@@ -1070,15 +1078,8 @@ private fun PanelContent(s: MobileState, panel: Panel) {
     ) {
         val sheetScroll = rememberScrollState()
         val sheetScope = rememberCoroutineScope()
-        Box {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(sheetScroll)
-                .padding(start = 18.dp, end = 18.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        // 标题和叉一直在顶上；最高到状态栏下面
+        Column(Modifier.nestedScroll(KeepSheet).heightIn(max = tallest)) {
             val title = when (panel) {
                 Panel.New -> stringResource(R.string.new_task)
                 Panel.Tasks -> stringResource(R.string.switch_task)
@@ -1116,10 +1117,23 @@ private fun PanelContent(s: MobileState, panel: Panel) {
                 Panel.CliVersions -> "电脑上的 CLI 版本"
                 Panel.FileView -> s.fileView?.name ?: "文件"
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                // 标题不在滚动区里，往下拉也要自己收下
+                Modifier.fillMaxWidth().draggable(rememberDraggableState {}, androidx.compose.foundation.gestures.Orientation.Vertical).padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(title, Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 IconButton(close) { Icon(Icons.Default.Close, stringResource(R.string.close)) }
             }
+        Box(Modifier.weight(1f, fill = false)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(sheetScroll)
+                .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             if (s.error.isNotEmpty() && panel != Panel.Help) Warning(s.error)
             when (panel) {
                 Panel.Help -> listOf(
@@ -1579,6 +1593,7 @@ private fun PanelContent(s: MobileState, panel: Panel) {
             }
         }
         JumpButton(visible = panel == Panel.Tasks && sheetScroll.value > 600, label = "回到最新", up = true) { sheetScope.launch { sheetScroll.animateScrollTo(0) } }
+        }
         }
     }
 }

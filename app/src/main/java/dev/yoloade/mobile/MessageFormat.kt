@@ -159,17 +159,20 @@ fun extractSkillName(text: String): String {
     return dir.trimEnd('/').substringAfterLast('/').ifEmpty { "技能" }
 }
 
+/** 连不上模型的几种原因，跟电脑上 neterr.rs 的说法一致 */
+private val NET_WHY = listOf(
+    "firewall|econnrefused" to "连接被拦下了，可能是代理没开或防火墙拦截",
+    "mid-response|stopped arriving|connection lost" to "回复到一半断了",
+    "went to sleep" to "电脑睡着，回复断了",
+    "proxy" to "代理连不上",
+    "overloaded|\\b529\\b" to "模型那边太忙",
+    "rate limit|too many requests|\\b429\\b" to "请求太多，被限流了",
+    "internet|network|enet|econn|etimedout|timed? ?out|connection (error|failed|dropped)" to "网络不通",
+    "internal server error|\\b50[0234]\\b" to "模型服务出错"
+).map { (re, why) -> Regex(re, RegexOption.IGNORE_CASE) to why }
+
 /** 接口报错是 CLI 自己写的英文，换成一句中文；认不出的照原样 */
-fun apiErrorText(t: String): String {
-    val low = t.lowercase()
-    return when {
-        "stopped arriving" in low || "connection lost" in low -> "（回复到一半断了）"
-        "went to sleep" in low -> "（电脑睡着，回复断了）"
-        "internet" in low || "econn" in low || "enet" in low -> "（没连上网）"
-        "overloaded" in low || "529" in low -> "（模型那边太忙）"
-        else -> t
-    }
-}
+fun apiErrorText(t: String): String = NET_WHY.firstOrNull { it.first.containsMatchIn(t) }?.let { "（${it.second}）" } ?: t
 
 private val LIST_START = Regex("^\\s*([-*•]|\\d+[.)])\\s")
 

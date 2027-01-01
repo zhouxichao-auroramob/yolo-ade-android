@@ -139,10 +139,12 @@ internal fun LiveActivityBar(
     val stillOn = if (askers.isNotEmpty()) "在等 $askers 看完" else if (jobs.any { !it.service }) "这一轮说完了，后台命令还在跑" else ""
 
     val hasProblem = !live?.problem.isNullOrBlank()
+    // 连不上、正在自己重试：提醒一下，不算出错
+    val problemColor = if (live?.problemKind == "retry") AdeAmber else AdeRed
     // 你最后说的那句后面什么都没有、它也没在干活：不能写「做完了」
     val unanswered = !busy && waitFor.isEmpty() && unanswered(detail?.messages.orEmpty(), nowMs)
     val headColor = when {
-        hasProblem -> AdeRed
+        hasProblem -> problemColor
         unanswered -> AdeAmber
         busy -> AdeBlue
         waitFor.isNotEmpty() -> AdeBlue
@@ -150,7 +152,7 @@ internal fun LiveActivityBar(
         else -> AdeGreen
     }
     val headText = when {
-        hasProblem -> if (live?.problemKind == "stall") live.problem else "出错了：${live?.problem}"
+        hasProblem -> if (live?.problemKind == "error") "出错了：${live.problem}" else live?.problem.orEmpty()
         busy -> live?.status?.ifBlank { detail?.activity?.doing?.ifBlank { "在想…" } } ?: detail?.activity?.doing?.ifBlank { "在想…" } ?: "在想…"
         live != null && live.started > 0L && ended > 0L -> when {
             waitFor.isNotEmpty() -> waitFor
@@ -189,7 +191,7 @@ internal fun LiveActivityBar(
             .padding(horizontal = 10.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(AdeCard)
-            .then(if (hasProblem) Modifier.border(1.dp, AdeRed.copy(alpha = 0.55f), RoundedCornerShape(10.dp)) else Modifier)
+            .then(if (hasProblem) Modifier.border(1.dp, problemColor.copy(alpha = 0.55f), RoundedCornerShape(10.dp)) else Modifier)
             .then(if (canExpand) Modifier.clickable(onClick = onToggleExpand) else Modifier)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -930,6 +932,7 @@ internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Uni
                 fontSize = 11.5.sp, color = AdeDim.copy(alpha = 0.7f), maxLines = 1
             )
         }
+        if (!open) failReason(ran)?.let { Text("没成的原因：$it", fontSize = 11.5.sp, color = AdeRed.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis) }
         if (open) { ran.forEach { step ->
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(step.text, Modifier.weight(1f), fontSize = 12.sp, color = if (step.failed) AdeRed else AdeText.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -947,6 +950,13 @@ internal fun RanSteps(ran: List<LiveStep>, onEdit: (String, List<String>) -> Uni
         }
     }
 }
+
+/** 没成的几步为什么：被拦下的先说；「Exit code 1」这种只有编号的往下找一行 */
+internal fun failReason(ran: List<LiveStep>): String? =
+    ran.filter { it.failed }.mapNotNull { st -> st.out.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() && !EXIT_CODE.matches(it) } }
+        .let { whys -> whys.firstOrNull { "拦下" in it || "没有执行" in it } ?: whys.firstOrNull() }
+
+private val EXIT_CODE = Regex("Exit code \\d+")
 
 /** 这几步做了什么：电脑写好的一句总结；还没写好（或电脑上的 ADE 旧）就列每步的说明 */
 internal fun ranSummary(ran: List<LiveStep>): String =

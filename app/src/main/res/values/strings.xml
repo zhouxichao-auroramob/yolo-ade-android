@@ -47,7 +47,6 @@
     <string name="system">系统</string>
     <string name="sending">正在发送…</string>
     <string name="confirm_on_desktop">请先在电脑上确认，再发送消息。</string>
-    <string name="draft_conflict">有新消息，请先查看，再修改草稿并发送。</string>
     <string name="compose">输入消息…</string>
     <string name="compose_role">给%1$s发消息…</string>
     <string name="send">发送</string>

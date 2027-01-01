@@ -12,6 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -82,13 +84,11 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     val foldedCards = mutableStateListOf<String>()
     fun foldCard(key: String) { if (key in foldedCards) foldedCards.remove(key) else foldedCards.add(key) }
     val msgLimits = mutableStateMapOf<String, Int>()
-    private val draftAt = mutableMapOf<String, Long>()
     private val lastTask = mutableMapOf<String, String>()
     private val requests = mutableMapOf<Triple<String, String, String>, UUID>()
 
     val selected get() = overview.tasks.find { it.id == taskId }
     val parent get() = selected?.let { t -> overview.roots.find { it.id == t.parent } ?: t }
-    val conflict get() = draftAt[taskId]?.let { at -> detail?.lastAt?.let { it != at } } == true
 
     /** App 自己的新版：直连看不到 / 下不动时，找已配对的电脑帮忙 */
     internal val update = AppUpdate(app) { body, ms -> if (signedIn && device.isNotEmpty()) bridge.ask(device, body, ms) else null }
@@ -155,7 +155,6 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         stashes[id] = updated
         persistStashes()
         drafts.remove(id)
-        draftAt.remove(id)
         notice = text(R.string.stashed)
     }
 
@@ -168,7 +167,6 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         if (list.isEmpty()) stashes.remove(id) else stashes[id] = list.take(20)
         persistStashes()
         drafts[id] = picked.text
-        draftAt[id] = detail?.lastAt ?: 0L
         panel = null
     }
 
@@ -281,7 +279,6 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         edits.clear()
         overview = Overview(emptyList(), emptyList())
         drafts.clear()
-        draftAt.clear()
         sendTargets.clear()
         msgLimits.clear()
         requests.clear()
@@ -399,20 +396,23 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     private fun shaky(): Boolean {
         val now = System.currentTimeMillis()
         if (downSince == 0L) downSince = now
-        return online && now - downSince < 12_000
+        return now - downSince < 12_000
     }
 
     suspend fun stream() {
         val key = streamKey
         val id = taskId
         val limit = msgLimits[id] ?: 60
+        downSince = 0L // 上次断开是切到后台之前的事，回来重新算
         while (signedIn && key == streamKey && taskId == id) {
             try {
                 bridge.watch(device, id, limit).collect { update ->
                     if (key != streamKey || taskId != id) return@collect
                     devices = update.devices
                     if (update.overview == null) {
-                        if (!shaky()) { offline(); error = text(R.string.desktop_offline) }
+                        // 连着试了 8 秒都没接上（见 Bridge.route）才到这里
+                        offline()
+                        error = text(R.string.desktop_offline)
                     } else if (device.isNotEmpty() && update.device != device) {
                         // 不是你选的那台（服务器把你分到了另一台）：不认，当成你那台暂时连不上
                         offline()
@@ -459,6 +459,8 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     }
 
     private val edits = Edits()
+    /** 一个一个来：置顶又取消，后点的不能先到 */
+    private val editTurn = Mutex()
 
     /** 先改好给你看，再告诉电脑；没改成就恢复原样并说一声。不占着别的按钮 */
     private fun quick(done: String, change: (Overview) -> Overview, body: org.json.JSONObject, key: String = "") {
@@ -469,7 +471,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         notice = done
         viewModelScope.launch {
             try {
-                bridge.writeFull(to, body)
+                editTurn.withLock { bridge.writeFull(to, body) }
                 edits.end(e, true)
             } catch (c: CancellationException) { throw c } catch (x: Exception) {
                 edits.end(e, false)
@@ -533,8 +535,6 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     fun changeDraft(value: String) {
         drafts[taskId] = value
         if (value.isBlank()) voiceIn.remove(taskId)
-        if (value.isBlank()) draftAt.remove(taskId)
-        else draftAt[taskId] = detail?.lastAt ?: 0
     }
 
     // 发送固定短语（要你做的、常用的话、我先睡了、/compact）：不动输入框里写了一半的草稿
@@ -576,22 +576,27 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     fun putInDraft(id: String, text: String) {
         val cur = drafts[id].orEmpty()
         drafts[id] = if (cur.isBlank()) text else cur.trimEnd() + "\n" + text
-        draftAt[id] = detail?.lastAt ?: 0L
         notice = "放进输入框了"
     }
 
     /** 「还没送到 · 取回」：电脑不再重试，那句话放回输入框（输入框里有字就接在后面） */
-    fun takeBack(id: String) {
+    fun takeBack(id: String) = bringBack("take_back", id, "", "取回了，在输入框里")
+
+    /** 排着、它还没收到的话撤回来，放回输入框改 */
+    fun recall(id: String, q: QueuedSend) = bringBack("recall", id, q.sent, "撤回了，在输入框里")
+
+    private fun bringBack(action: String, id: String, sent: String, done: String) {
         if (working || !online) return
         val requestId = UUID.randomUUID()
         launchAction {
-            val r = bridge.writeFull(device, org.json.JSONObject().put("action", "take_back").put("id", id).put("requestId", requestId.toString()))
+            val r = bridge.writeFull(device, org.json.JSONObject().put("action", action).put("id", id).put("text", sent).put("requestId", requestId.toString()))
             val back = r.optString("text").trim()
             if (back.isNotEmpty()) {
                 val cur = drafts[id].orEmpty()
                 drafts[id] = if (cur.isBlank()) back else cur + "\n" + back
             }
-            notice = if (back.isNotEmpty()) "取回了，在输入框里" else "已停止重试"
+            outbox = null
+            notice = if (back.isNotEmpty()) done else "已停止重试"
         }
     }
 
@@ -693,6 +698,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
     /** 用量统计（跟电脑上「用量」面板同一份） */
     var stats by mutableStateOf<org.json.JSONObject?>(null)
     var statsRange by mutableStateOf("d14")
+    var statsCode by mutableStateOf(false)
     fun openStats() {
         panel = Panel.Stats
         if (!online) return
@@ -756,7 +762,7 @@ class MobileState(app: Application) : AndroidViewModel(app) {
                 left = left.replace("@@「$n」", "")
                 if (n != to.last()) drafts[id] = left.trimStart()
             }
-            drafts.remove(id); draftAt.remove(id); whoPick = null
+            drafts.remove(id); whoPick = null
             notice = "已发给 " + to.joinToString("、")
         }
     }
@@ -1589,10 +1595,6 @@ class MobileState(app: Application) : AndroidViewModel(app) {
         val directTarget = if (action == "send" && selected?.parent.isNullOrEmpty()) activeSendTarget(id) else null
         val targetId = directTarget?.id ?: id
         val isDirect = directTarget != null
-        if (action == "send" && !isDirect && conflict) {
-            error = text(R.string.draft_conflict)
-            return
-        }
         val at = if (isDirect) 0L else (detail?.lastAt ?: 0L)
         val cli = if (action == "create") newCli else ""
         val key = Triple(action, targetId, text)
@@ -1604,9 +1606,9 @@ class MobileState(app: Application) : AndroidViewModel(app) {
             val to = device
             // 告诉电脑这句是语音说的（老版本电脑不认就算了，不耽误发）
             if (action == "send" && voiceIn.remove(id)) viewModelScope.launch { runCatching { bridge.ask(to, org.json.JSONObject().put("action", "voiced").put("id", targetId).put("text", text), 10_000) } }
+            // 网断了就用同一个编号再交：电脑按编号认，不会做两遍
+            var n = 0
             val result = try {
-                // 网断了就用同一个编号再交：电脑按编号认，不会做两遍
-                var n = 0
                 var got: String? = null
                 while (got == null) {
                     try { got = bridge.write(to, action, targetId, text, requestId, at, cli, direct = isDirect, mentions = named) }
@@ -1617,17 +1619,15 @@ class MobileState(app: Application) : AndroidViewModel(app) {
                 }
                 got
             } catch (e: Rejected) {
-                if (e.message?.contains("结果未知") != true) requests.remove(key)
+                // 前面有一次发出去没等到回话、现在又连不上：电脑可能已经做了，编号留着，再点也不会做两遍
+                if (e.message?.contains("结果未知") != true && !(n > 0 && e.message == OFFLINE)) requests.remove(key)
                 throw e
             }
             if (keyAtStart != streamKey) return@launchAction
             requests.remove(key)
             when (action) {
                 "send" -> {
-                    if (drafts[id] == typed) {
-                        drafts.remove(id)
-                        draftAt.remove(id)
-                    }
+                    if (drafts[id] == typed) drafts.remove(id)
                     attachments.remove(id)
                     notice = if (isDirect) {
                         getApplication<Application>().getString(R.string.sent_to_role, directTarget.role.ifBlank { directTarget.model })

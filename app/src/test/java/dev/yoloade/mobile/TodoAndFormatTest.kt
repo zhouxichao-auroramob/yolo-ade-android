@@ -194,7 +194,8 @@ class TodoAndFormatTest {
     @Test
     fun api_errors_read_as_plain_chinese() {
         assertEquals("（回复到一半断了）", apiErrorText("API Error: The response stopped arriving. The response above may be incomplete."))
-        assertEquals("（没连上网）", apiErrorText("API Error: No internet route — check your connection or VPN (ENETUNREACH)"))
+        assertEquals("（连接被拦下了，可能是代理没开或防火墙拦截）", apiErrorText("API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"))
+        assertEquals("（网络不通）", apiErrorText("API Error: No internet route — check your connection or VPN (ENETUNREACH)"))
         assertEquals("API Error: something else", apiErrorText("API Error: something else"))
     }
 
@@ -274,5 +275,13 @@ class TodoAndFormatTest {
     fun choiceQuestionDoesNotRepeatOptions() {
         assertEquals("缓存放哪里？", noChoiceLines("缓存放哪里？\nA. 内存（推荐）：改动小\n**B. Redis**：重启后还在"))
         assertEquals("", noChoiceLines("A. 内存\nB. Redis"))
+    }
+
+    @Test
+    fun failReasonPrefersBlocked() {
+        fun step(out: String, failed: Boolean = true) = LiveStep("运行 x", 1L, "", 2L, out, failed, "a")
+        assertEquals("No such file", failReason(listOf(step("Exit code 1\nNo such file"))))
+        assertEquals("被 Claude 的安全检查拦下了，没有执行", failReason(listOf(step("Exit code 1\nboom"), step("被 Claude 的安全检查拦下了，没有执行"))))
+        assertEquals(null, failReason(listOf(step("ok", failed = false))))
     }
 }

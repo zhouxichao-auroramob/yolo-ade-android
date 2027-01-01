@@ -68,7 +68,7 @@ class NotifyService : Service() {
         var first = true
         while (scope.isActive) {
             try {
-                bridge.watch(device, "").collect { update ->
+                bridge.watch(device, "", patient = false).collect { update ->
                     val ov = update.overview ?: return@collect
                     for (t in ov.tasks.filter { it.parent.isBlank() }) {
                         val before = seen[t.id]

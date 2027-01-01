@@ -5,13 +5,18 @@ import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,6 +29,8 @@ import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -208,6 +215,8 @@ data class Detail(
     val terminalScreen: String = "",
     /** 你的话还没送到（终端起来又关了，电脑在重试）：对齐 Mac 的「还没送到 · 取回」 */
     val stuck: StuckSend? = null,
+    /** 它在干活时发的、还排着没收到的：能撤回 */
+    val queued: List<QueuedSend> = emptyList(),
     /** 电脑猜的下一句（一轮做完才有） */
     val suggest: String = "",
     /** 同一件事提了几次还没说清：电脑告诉的专业叫法 */
@@ -215,6 +224,9 @@ data class Detail(
 ) {
     val lastAt get() = messages.lastOrNull()?.at ?: 0L
 }
+
+/** sent 是真正送进去的那句（开了翻译时是英文），text 是你写的 */
+data class QueuedSend(val text: String, val sent: String)
 
 /** hung：收下话没动静，电脑已经重开再送（why 是整句说明） */
 data class StuckSend(val text: String, val tries: Int, val why: String, val hung: Boolean = false)
@@ -359,6 +371,38 @@ private fun JSONArray.strings() = List(length()) { optString(it, "") }
 
 class Rejected(message: String) : IOException(message)
 
+internal const val OFFLINE = "电脑已离线，请稍后再试"
+/** 中转一时接不上电脑时的回话，过一会儿就好 */
+private val PASSING = setOf(OFFLINE, "服务暂时不可用，请稍后再试")
+
+/** 还没跟电脑说上话就没连成：可以放心再试 */
+internal class NotReady(val why: IOException?) : IOException("电脑暂时没接上")
+
+/** [go] 报 [NotReady] 就隔一会儿再来（越隔越久），过了 [wait] 毫秒再试最后一次；它的参数 = 这是最后一次了 */
+internal fun <T> retryUntilReady(wait: Long, now: () -> Long, sleep: (Long) -> Unit, go: (last: Boolean) -> T): T {
+    val until = now() + wait
+    var pause = 300L
+    while (true) {
+        val last = now() >= until
+        try { return go(last) } catch (e: NotReady) { if (last) throw e.why ?: e }
+        sleep(pause)
+        pause = minOf(pause * 2, 2_000)
+    }
+}
+internal const val LINK_WAIT = 8_000L
+
+/** 一次请求用的网络连接。重试会换新的；[close] 之后不再等、也不再开新的 */
+internal class Wire {
+    private var raw: Socket? = null
+    private val closed = CountDownLatch(1)
+    @Synchronized fun open(): Socket {
+        if (closed.count == 0L) throw IOException("已取消")
+        return Socket().also { raw = it }
+    }
+    @Synchronized fun close() { closed.countDown(); raw?.close() }
+    fun pause(ms: Long) { closed.await(ms, TimeUnit.MILLISECONDS) }
+}
+
 data class Update(val device: String, val devices: Map<String, String>, val overview: Overview?, val detail: Detail?)
 
 fun loginTicket(contents: String): String? = Regex("ade-login:v[123]:([a-zA-Z0-9_-]{43})(?::[0-9a-f]{64})?(?::[0-9a-f]{32})?").matchEntire(contents)?.groupValues?.get(1)
@@ -396,7 +440,7 @@ class Bridge(private val context: Context) {
         private set
     private val cloudCert by lazy { context.resources.openRawResource(R.raw.cloud).use { it.readBytes() } }
 
-    internal fun tls(socket: Socket, host: String, der: ByteArray, me: Boolean = false): SSLSocket {
+    internal fun tls(socket: Socket, host: String, der: ByteArray, me: Boolean = false, handshakeMs: Int = 12_000): SSLSocket {
         val certificate = CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
         val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null)
@@ -406,8 +450,9 @@ class Bridge(private val context: Context) {
         factory.init(trust)
         val sockets = SSLContext.getInstance("TLS").apply { init(if (me) arrayOf(PhoneKey.manager) else null, factory.trustManagers, null) }.socketFactory
         val secure = sockets.createSocket(socket, host, 443, true) as SSLSocket
-        secure.soTimeout = 12000
+        secure.soTimeout = handshakeMs
         secure.startHandshake()
+        secure.soTimeout = 12_000
         certificate.checkValidity()
         if (secure.session.peerCertificates.firstOrNull() != certificate) throw SSLException("证书不匹配")
         return secure
@@ -535,6 +580,9 @@ class Bridge(private val context: Context) {
         return result
     }
 
+    /** 一屏图片同时要的话会把备用连接占光，发消息都得排队：最多同时取 3 张 */
+    private val pictures = Semaphore(3)
+
     private fun account(body: JSONObject) = Socket().use { raw ->
         cloud(raw, body).use { parse(it.getInputStream().bufferedReader().readLine()) }
     }
@@ -548,25 +596,47 @@ class Bridge(private val context: Context) {
         devices(account(JSONObject().put("action", "devices").put("token", token)))
     }
 
-    private fun route(raw: Socket, device: String, block: (JSONObject, SSLSocket?) -> Unit) {
+    /**
+     * 连上电脑再做事；[block] 拿到 null = 电脑真的不在线。
+     * 电脑在中转那边只挂着两条备用连接，刚被别的请求用掉时要几百毫秒才补上；电脑换网、睡醒后也会留下几条已经断掉的。
+     * 这些时候什么都还没发给电脑，再试一次不会重复，所以先自己试几秒，别急着说离线
+     */
+    private fun route(device: String, wire: Wire, patient: Boolean = true, block: (JSONObject, SSLSocket?) -> Unit) {
         val req = JSONObject().put("action", "connect").put("device", device).put("token", token)
-        cloud(raw, req).use { outer ->
-            val data = parse(outer.getInputStream().bufferedReader().readLine())
-            if (data.optBoolean("offline")) return block(data, null)
-            // 第二层 TLS 直达 Mac。外层连接仅用于认证和分配同账号的在线电脑。
-            val der = Base64.decode(data.getString("cert"), Base64.DEFAULT)
-            checkPin(data.optString("device", device), der)
-            tls(outer, "desktop.local", der, me = true).use { block(data, it) }
+        retryUntilReady(if (patient) LINK_WAIT else 0, SystemClock::elapsedRealtime, wire::pause) { last ->
+            wire.open().use { raw ->
+                // 手机没网就马上说；连上了中转又被挂断（它一时忙）才再试
+                val link = try { cloud(raw, req) } catch (e: IOException) { throw if (raw.isConnected) NotReady(e) else e }
+                link.use { outer ->
+                    val data = try {
+                        parse(outer.getInputStream().bufferedReader().readLine())
+                    } catch (e: Rejected) {
+                        if (e.message in PASSING) throw NotReady(e)
+                        throw e
+                    } catch (e: IOException) {
+                        throw NotReady(e) // 分到一条已经断掉的备用连接，中转直接挂断
+                    }
+                    if (data.optBoolean("offline")) {
+                        if (!last) throw NotReady(null)
+                        return@retryUntilReady block(data, null)
+                    }
+                    // 第二层 TLS 直达 Mac。外层连接仅用于认证和分配同账号的在线电脑。
+                    val der = Base64.decode(data.getString("cert"), Base64.DEFAULT)
+                    checkPin(data.optString("device", device), der)
+                    val inner = try { tls(outer, "desktop.local", der, me = true, handshakeMs = 4_000) } catch (e: IOException) { throw NotReady(e) }
+                    inner.use { block(data, it) }
+                }
+            }
         }
     }
 
-    fun watch(device: String, id: String, limit: Int = 60): Flow<Update> = callbackFlow {
-        val raw = Socket()
+    fun watch(device: String, id: String, limit: Int = 60, patient: Boolean = true): Flow<Update> = callbackFlow {
+        val wire = Wire()
         val job = launch(Dispatchers.IO) {
             var from = ""
             val flush = { if (from.isNotEmpty() && !signedOut) saved.flush(from, id) }
             try {
-                route(raw, device) { link, socket ->
+                route(device, wire, patient) { link, socket ->
                     val available = devices(link)
                     if (socket == null) {
                         trySend(Update(device, available, null, null))
@@ -583,7 +653,7 @@ class Bridge(private val context: Context) {
                         flush()
                     }
                     val reader = socket.getInputStream().bufferedReader()
-                    socket.soTimeout = 6500
+                    socket.soTimeout = 8000
                     val status = reader.readLine()
                     // 电脑不让连（没允许这部手机）：说清楚怎么办
                     if (status?.startsWith("{") == true) parse(status)
@@ -641,7 +711,7 @@ class Bridge(private val context: Context) {
                 flush()
             }
         }
-        awaitClose { raw.close(); job.cancel() }
+        awaitClose { wire.close(); job.cancel() }
     }.conflate()
 
     private fun overview(data: JSONObject): Overview {
@@ -831,6 +901,7 @@ class Bridge(private val context: Context) {
             reviewOff = data.optBoolean("reviewOff", true),
             compactAt = compactAt,
             terminalScreen = data.string("terminalScreen"),
+            queued = data.optJSONArray("queued")?.items { QueuedSend(it.string("text"), it.string("sent")) }.orEmpty(),
             stuck = data.optJSONObject("stuck")?.let { StuckSend(it.string("text"), it.optInt("tries", 1), it.string("why"), it.optBoolean("hung")) },
             suggest = data.string("suggest"),
             nudge = data.optJSONObject("nudge")?.let { Nudge(it.string("about"), it.optInt("times"), it.string("term"), it.optLong("at")) }?.takeIf { it.term.isNotBlank() }
@@ -853,7 +924,7 @@ class Bridge(private val context: Context) {
             .put("id", id)
             .put("requestId", requestId.toString())
             .put("text", text)
-            .put("lastAt", lastAt)
+            .put("lastAt", lastAt) // 只有 0.2.79 和更早的电脑要看
             .put("cli", cli)
         if (direct) body.put("direct", true)
         if (mentions.isNotEmpty()) body.put("mentions", JSONObject(mentions as Map<*, *>))
@@ -866,16 +937,8 @@ class Bridge(private val context: Context) {
     }
 
     /** 同上，要整个回复：视频没有封面时 data 是空的，但说明文件在 */
-    suspend fun imageOf(device: String, id: String, path: String, size: Int): JSONObject = withContext(Dispatchers.IO) {
-        var got: JSONObject? = null
-        Socket().use { raw ->
-            route(raw, device) { _, socket ->
-                if (socket == null) throw Rejected("电脑已离线，请稍后再试")
-                socket.send(JSONObject().put("action", "image").put("id", id).put("path", path).put("size", size))
-                got = parse(socket.getInputStream().bufferedReader().readLine())
-            }
-        }
-        got ?: throw IOException("连接中断")
+    suspend fun imageOf(device: String, id: String, path: String, size: Int): JSONObject = pictures.withPermit {
+        ask(device, JSONObject().put("action", "image").put("id", id).put("path", path).put("size", size), 12_000)
     }
 
     /** 刚扫的码：连上码里那台电脑，把一次性密钥交回去，它就认下这部手机。只交给证书跟二维码里一样的那台 */
@@ -883,13 +946,11 @@ class Bridge(private val context: Context) {
         for (d in devices().keys) {
             val ok = runCatching {
                 var done = false
-                Socket().use { raw ->
-                    route(raw, d) { _, socket ->
-                        if (socket == null || sha256Hex(socket.session.peerCertificates.first().encoded) != macFp) return@route
-                        socket.send(JSONObject().put("action", "pair").put("secret", secret).put("phone", PhoneKey.name))
-                        parse(socket.getInputStream().bufferedReader().readLine())
-                        done = true
-                    }
+                route(d, Wire()) { _, socket ->
+                    if (socket == null || sha256Hex(socket.session.peerCertificates.first().encoded) != macFp) return@route
+                    socket.send(JSONObject().put("action", "pair").put("secret", secret).put("phone", PhoneKey.name))
+                    parse(socket.getInputStream().bufferedReader().readLine())
+                    done = true
                 }
                 done
             }
@@ -900,41 +961,26 @@ class Bridge(private val context: Context) {
     }
 
     /** 要等电脑做一会儿的请求（录音转文字、改错字）：单独放宽等待时间 */
-    suspend fun ask(device: String, body: JSONObject, waitMs: Int): JSONObject = withContext(Dispatchers.IO) {
-        var result: JSONObject? = null
-        Socket().use { raw ->
-            route(raw, device) { _, socket ->
-                if (socket == null) throw Rejected("电脑已离线，请稍后再试")
-                socket.soTimeout = waitMs
-                socket.send(body.put("phone", PhoneKey.name))
-                result = parse(socket.getInputStream().bufferedReader().readLine())
+    suspend fun ask(device: String, body: JSONObject, waitMs: Int): JSONObject = coroutineScope {
+        val wire = Wire()
+        // 不要了（切走、另一台先给了结果）就马上断，别等完、也别再发出去
+        val guard = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { wire.close() } }
+        try {
+            withContext(Dispatchers.IO) {
+                var result: JSONObject? = null
+                route(device, wire) { _, socket ->
+                    if (socket == null) throw Rejected(OFFLINE)
+                    socket.soTimeout = waitMs
+                    socket.send(body.put("phone", PhoneKey.name))
+                    result = parse(socket.getInputStream().bufferedReader().readLine())
+                }
+                result ?: throw IOException("连接中断")
             }
-        }
-        result ?: throw IOException("连接中断")
+        } finally { guard.cancel() }
     }
 
     /** 写操作，要回复里的全部字段（比如取回时电脑还回来的那句话） */
-    suspend fun writeFull(device: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        var result: JSONObject? = null
-        Socket().use { raw ->
-            route(raw, device) { _, socket ->
-                if (socket == null) throw Rejected("电脑已离线，请稍后再试")
-                socket.send(body.put("phone", PhoneKey.name))
-                result = parse(socket.getInputStream().bufferedReader().readLine())
-            }
-        }
-        result ?: throw IOException("连接中断")
-    }
+    suspend fun writeFull(device: String, body: JSONObject): JSONObject = ask(device, body, 12_000)
 
-    suspend fun writeJson(device: String, body: JSONObject): String = withContext(Dispatchers.IO) {
-        var result: String? = null
-        Socket().use { raw ->
-            route(raw, device) { _, socket ->
-                if (socket == null) throw Rejected("电脑已离线，请稍后再试")
-                socket.send(body.put("phone", PhoneKey.name))
-                result = parse(socket.getInputStream().bufferedReader().readLine()).optString("id", "")
-            }
-        }
-        result ?: throw IOException("连接中断")
-    }
+    suspend fun writeJson(device: String, body: JSONObject): String = writeFull(device, body).optString("id", "")
 }
